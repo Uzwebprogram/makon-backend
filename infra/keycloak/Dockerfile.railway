@@ -1,0 +1,15 @@
+# Keycloak for Railway as one extra service (admin panel login only).
+# No separate database: the embedded dev-file store lives on a Railway volume
+# mounted at /opt/keycloak/data/h2. Enough for a small staff team; move to
+# Postgres (infra/keycloak/Dockerfile) when the plan allows more services.
+FROM quay.io/keycloak/keycloak:26.4.2 AS build
+ENV KC_DB=dev-file KC_HEALTH_ENABLED=true
+RUN /opt/keycloak/bin/kc.sh build
+
+FROM quay.io/keycloak/keycloak:26.4.2
+COPY --from=build /opt/keycloak/ /opt/keycloak/
+COPY realms/ /opt/keycloak/data/import/
+COPY railway-start.sh /opt/keycloak/bin/railway-start.sh
+# Railway volumes are mounted as root
+USER root
+ENTRYPOINT ["/bin/bash", "/opt/keycloak/bin/railway-start.sh"]

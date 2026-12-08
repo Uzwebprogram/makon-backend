@@ -90,3 +90,11 @@ cd ../ai/pipeline && python3 -m unittest discover -s tests
 - У каждого сервиса своя база; чужие таблицы не читаются, только API или события.
 - Каждое действие сотрудника пишется в аудит своего сервиса.
 - Keycloak только для сотрудников. Клиенты входят через Telegram и получают токен accounts.
+
+## Keycloak на Railway (вход в админ-панель)
+
+Отдельный сервис из этого же репозитория: Root Directory `/infra/keycloak`, переменная
+`RAILWAY_DOCKERFILE_PATH=Dockerfile.railway`, volume на `/opt/keycloak/data/h2`, публичный домен на порт 8080.
+Обязательные переменные: `KC_BOOTSTRAP_ADMIN_PASSWORD`, `KEYCLOAK_ADMIN_CLIENT_SECRET`, `ADMIN_EMAIL`,
+`ADMIN_INITIAL_PASSWORD` (по умолчанию `ADMIN_REDIRECT_URI=https://makon-arm.vercel.app/*`).
+Сервису бэкенда добавить `KEYCLOAK_URL` и `KEYCLOAK_ISSUER_BASE` (публичный адрес Keycloak) и тот же `KEYCLOAK_ADMIN_CLIENT_SECRET`.
