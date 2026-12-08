@@ -50,6 +50,24 @@ docker compose up --build
 
 `SEED_DEMO=true` заполняет базу демо-объявлениями, источниками и текстами.
 
+## Один сервис (Railway, бесплатный тариф)
+
+`Dockerfile` в корне собирает всё в один контейнер: PostgreSQL, accounts, listings, radar, operations, telegram-bot и gateway. Keycloak туда не входит, поэтому вход в админ-панель работает только в полной схеме.
+
+1. Railway: сервис из этого репозитория, Root Directory пустой (корень), публичный домен на порт `8080`.
+2. Volume на `/data`, иначе база и сгенерированные ключи обнуляются при каждом деплое.
+3. Переменные:
+
+| Переменная | Значение |
+|---|---|
+| `PORT` | `8080` |
+| `TELEGRAM_BOT_TOKEN` | токен бота |
+| `MINI_APP_URL` | адрес mini-app на Vercel, например `https://makon-mini-app.vercel.app` |
+| `CORS_ORIGINS` | адреса mini-app и админки через запятую (по умолчанию `makon-mini-app` и `makon-arm` на vercel.app) |
+| `SEED_DEMO` | `true` (по умолчанию): демо-объявления при первом запуске |
+
+Webhook бота ставится сам на `https://$RAILWAY_PUBLIC_DOMAIN/v1/telegram/webhook`. Внутренний токен и ключи клиентских токенов генерируются при первом запуске и хранятся в `/data`.
+
 ## Разработка без Docker
 
 Нужны Node.js 22.18+ (или 24), Python 3.13, PostgreSQL 16+, Redis.
