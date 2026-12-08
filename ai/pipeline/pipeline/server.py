@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import clients
@@ -22,6 +23,16 @@ from .process import process_batch
 
 logging.basicConfig(level=logging.INFO, format='{"level":"%(levelname)s","service":"pipeline","msg":"%(message)s"}')
 PORT = int(os.environ.get("PORT", "3600"))
+
+
+class Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
 MAX_BODY = 2_000_000
 
 
@@ -69,7 +80,13 @@ def main() -> None:
     if len(clients.INTERNAL_TOKEN) < 32:
         raise SystemExit("INTERNAL_TOKEN must be at least 32 characters")
     logging.info("listening on %s", PORT)
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    # "::" accepts IPv6 and IPv4 (dual stack); private networks such as Railway's use IPv6.
+    # Hosts without IPv6 fall back to IPv4 only.
+    try:
+        server: ThreadingHTTPServer = Server(("::", PORT), Handler)
+    except OSError:
+        server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server.serve_forever()
 
 
 if __name__ == "__main__":
