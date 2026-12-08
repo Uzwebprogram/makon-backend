@@ -1,0 +1,22 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# dependencies and builds
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# one-off import archive (safe to delete)
+.import/

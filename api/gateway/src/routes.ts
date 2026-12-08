@@ -1,0 +1,41 @@
+/**
+ * The public API map. Auth:
+ *   none     - no token needed (sign-in, public content, Telegram webhook)
+ *   optional - client token used when present (feed shows the caller's favourites)
+ *   client   - Makon client token (Telegram sign-in) required
+ *   staff    - Keycloak token of the makon-staff realm required (admin panel only)
+ */
+export type Auth = 'none' | 'optional' | 'client' | 'staff';
+export type Upstream = 'accounts' | 'listings' | 'radar' | 'operations' | 'bot';
+export type Route = { prefix: RegExp; upstream: Upstream; auth: Auth };
+
+export const ROUTES: Route[] = [
+  // Accounts
+  { prefix: /^\/v1\/auth\/telegram$/, upstream: 'accounts', auth: 'none' },
+  { prefix: /^\/v1\/me$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/me\/realtor-application$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/admin\/(clients|realtors|staff)(\/|$)/, upstream: 'accounts', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(stats|audit)\/accounts$/, upstream: 'accounts', auth: 'staff' },
+  // Listings
+  { prefix: /^\/v1\/(listings|districts|search)(\/|$)/, upstream: 'listings', auth: 'optional' },
+  { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },
+  { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts)(\/|$)/, upstream: 'listings', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(stats|audit)\/listings$/, upstream: 'listings', auth: 'staff' },
+  // Radar
+  { prefix: /^\/v1\/me\/(radar|requests|offers|sent-offers)(\/|$)/, upstream: 'radar', auth: 'client' },
+  { prefix: /^\/v1\/requests\//, upstream: 'radar', auth: 'client' },
+  { prefix: /^\/v1\/admin\/(requests|radar)(\/|$)/, upstream: 'radar', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/audit\/radar$/, upstream: 'radar', auth: 'staff' },
+  // Operations
+  { prefix: /^\/v1\/content\/[a-z0-9_.]+$/, upstream: 'operations', auth: 'none' },
+  { prefix: /^\/v1\/me\/tickets$/, upstream: 'operations', auth: 'client' },
+  { prefix: /^\/v1\/admin\/(sources|pipeline|settings|content|tickets)(\/|$)/, upstream: 'operations', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/audit\/operations$/, upstream: 'operations', auth: 'staff' },
+  // Telegram bot webhook (the bot checks Telegram's secret token header)
+  { prefix: /^\/v1\/telegram\/webhook$/, upstream: 'bot', auth: 'none' },
+];
+
+export function findRoute(path: string): Route | undefined {
+  if (path.includes('..') || path.includes('//')) return undefined;
+  return ROUTES.find(r => r.prefix.test(path));
+}

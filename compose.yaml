@@ -1,0 +1,181 @@
+# Makon backend stack. First: ./infra/dev/gen-env.sh, then: docker compose up --build
+#   http://localhost:8000  API gateway (the only public API)
+#   http://localhost:8080  Keycloak (admin panel sign-in only)
+#   http://localhost:5173  admin panel, :5174 mini-app (only with --profile frontends)
+x-node: &node
+  build: { context: ./api }
+  restart: unless-stopped
+x-internal: &internal
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:?Run ./infra/dev/gen-env.sh}
+  NODE_ENV: ${NODE_ENV:-development}
+  ACCOUNTS_URL: http://accounts:3100
+  LISTINGS_URL: http://listings:3200
+  RADAR_URL: http://radar:3300
+  OPERATIONS_URL: http://operations:3400
+  TELEGRAM_BOT_URL: http://telegram-bot:3500
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      ACCOUNTS_OWNER_PASSWORD: ${ACCOUNTS_OWNER_PASSWORD:?}
+      ACCOUNTS_APP_PASSWORD: ${ACCOUNTS_APP_PASSWORD:?}
+      LISTINGS_OWNER_PASSWORD: ${LISTINGS_OWNER_PASSWORD:?}
+      LISTINGS_APP_PASSWORD: ${LISTINGS_APP_PASSWORD:?}
+      RADAR_OWNER_PASSWORD: ${RADAR_OWNER_PASSWORD:?}
+      RADAR_APP_PASSWORD: ${RADAR_APP_PASSWORD:?}
+      OPERATIONS_OWNER_PASSWORD: ${OPERATIONS_OWNER_PASSWORD:?}
+      OPERATIONS_APP_PASSWORD: ${OPERATIONS_APP_PASSWORD:?}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./infra/postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, timeout: 3s, retries: 30 }
+
+  redis:
+    image: redis:8-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 2s, timeout: 3s, retries: 30 }
+
+  keycloak:
+    build: ./infra/keycloak
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      # placeholders used by infra/keycloak/realms/makon-staff-realm.json on first import
+      ADMIN_REDIRECT_URI: ${ADMIN_REDIRECT_URI:-http://localhost:5173/*}
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:?}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:?}
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+
+  # ---- migrations (+ demo data), one-shot jobs as the schema owner ----
+  accounts-migrate:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: accounts } }
+    restart: "no"
+    command: ["node", "accounts/src/migrate.ts"]
+    depends_on: { postgres: { condition: service_healthy } }
+    environment: { PGHOST: postgres, PGDATABASE: accounts, PGUSER: accounts_owner, PGPASSWORD: "${ACCOUNTS_OWNER_PASSWORD}", APP_ROLE: accounts_app }
+  listings-migrate:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: listings } }
+    restart: "no"
+    command: ["sh", "-c", "node listings/src/migrate.ts && if [ \"$SEED_DEMO\" = true ]; then node listings/src/seed.ts; fi"]
+    depends_on: { postgres: { condition: service_healthy } }
+    environment: { PGHOST: postgres, PGDATABASE: listings, PGUSER: listings_owner, PGPASSWORD: "${LISTINGS_OWNER_PASSWORD}", APP_ROLE: listings_app, SEED_DEMO: "${SEED_DEMO:-false}" }
+  radar-migrate:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: radar } }
+    restart: "no"
+    command: ["node", "radar/src/migrate.ts"]
+    depends_on: { postgres: { condition: service_healthy } }
+    environment: { PGHOST: postgres, PGDATABASE: radar, PGUSER: radar_owner, PGPASSWORD: "${RADAR_OWNER_PASSWORD}", APP_ROLE: radar_app }
+  operations-migrate:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: operations } }
+    restart: "no"
+    command: ["sh", "-c", "node operations/src/migrate.ts && if [ \"$SEED_DEMO\" = true ]; then node operations/src/seed.ts; fi"]
+    depends_on: { postgres: { condition: service_healthy } }
+    environment: { PGHOST: postgres, PGDATABASE: operations, PGUSER: operations_owner, PGPASSWORD: "${OPERATIONS_OWNER_PASSWORD}", APP_ROLE: operations_app, SEED_DEMO: "${SEED_DEMO:-false}" }
+
+  # ---- services ----
+  accounts:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: accounts } }
+    depends_on: { accounts-migrate: { condition: service_completed_successfully } }
+    environment:
+      <<: *internal
+      PORT: "3100"
+      PGHOST: postgres
+      PGDATABASE: accounts
+      PGUSER: accounts_app
+      PGPASSWORD: ${ACCOUNTS_APP_PASSWORD}
+      CLIENT_TOKEN_PRIVATE_KEY: ${CLIENT_TOKEN_PRIVATE_KEY:?}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_DEV_LOGIN: ${TELEGRAM_DEV_LOGIN:-off}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_REALM: makon-staff
+      KEYCLOAK_ADMIN_CLIENT_ID: makon-staff-admin
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET}
+  listings:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: listings } }
+    depends_on: { listings-migrate: { condition: service_completed_successfully } }
+    environment: { <<: *internal, PORT: "3200", PGHOST: postgres, PGDATABASE: listings, PGUSER: listings_app, PGPASSWORD: "${LISTINGS_APP_PASSWORD}" }
+  radar:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: radar } }
+    depends_on: { radar-migrate: { condition: service_completed_successfully } }
+    environment: { <<: *internal, PORT: "3300", PGHOST: postgres, PGDATABASE: radar, PGUSER: radar_app, PGPASSWORD: "${RADAR_APP_PASSWORD}" }
+  operations:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: operations } }
+    depends_on: { operations-migrate: { condition: service_completed_successfully } }
+    environment: { <<: *internal, PORT: "3400", PGHOST: postgres, PGDATABASE: operations, PGUSER: operations_app, PGPASSWORD: "${OPERATIONS_APP_PASSWORD}" }
+  telegram-bot:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: telegram-bot } }
+    environment:
+      <<: *internal
+      PORT: "3500"
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
+      TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:-}
+      MINI_APP_URL: ${MINI_APP_URL:-http://localhost:5174}
+  gateway:
+    <<: *node
+    build: { context: ./api, args: { SERVICE: gateway } }
+    depends_on:
+      keycloak: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      accounts: { condition: service_started }
+      listings: { condition: service_started }
+      radar: { condition: service_started }
+      operations: { condition: service_started }
+    environment:
+      <<: *internal
+      PORT: "8000"
+      CLIENT_TOKEN_PUBLIC_KEY: ${CLIENT_TOKEN_PUBLIC_KEY:?}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ISSUER_BASE: http://localhost:8080
+      KEYCLOAK_REALM: makon-staff
+      REDIS_URL: redis://redis:6379
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:5174}
+    ports: ["127.0.0.1:8000:8000"]
+  pipeline:
+    build: ./ai/pipeline
+    restart: unless-stopped
+    environment: { INTERNAL_TOKEN: "${INTERNAL_TOKEN}", LISTINGS_URL: http://listings:3200, OPERATIONS_URL: http://operations:3400 }
+
+  # ---- frontends: separate repos makon-arm and makon-mini-app cloned next to this one ----
+  # docker compose --profile frontends up --build   (or set ADMIN_DIR / MINI_APP_DIR)
+  admin:
+    build:
+      context: ${ADMIN_DIR:-../makon-arm}
+      args: { VITE_API_URL: http://localhost:8000, VITE_KEYCLOAK_URL: http://localhost:8080, VITE_KEYCLOAK_REALM: makon-staff, VITE_KEYCLOAK_CLIENT_ID: makon-admin }
+    profiles: [frontends]
+    ports: ["127.0.0.1:5173:80"]
+  mini-app:
+    build:
+      context: ${MINI_APP_DIR:-../makon-mini-app}
+      args: { VITE_API_URL: http://localhost:8000, VITE_DEV_LOGIN: "${TELEGRAM_DEV_LOGIN:-off}" }
+    profiles: [frontends]
+    ports: ["127.0.0.1:5174:80"]
+
+volumes:
+  postgres-data:

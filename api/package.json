@@ -1,0 +1,26 @@
+{
+  "name": "@makon/api",
+  "private": true,
+  "type": "module",
+  "description": "Makon product API services (one process per service, shared lib).",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "gateway": "node gateway/src/server.ts",
+    "accounts": "node accounts/src/server.ts",
+    "listings": "node listings/src/server.ts",
+    "radar": "node radar/src/server.ts",
+    "operations": "node operations/src/server.ts",
+    "telegram-bot": "node telegram-bot/src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 lib/test/*.test.ts */test/*.test.ts"
+  },
+  "dependencies": {
+    "pg": "8.23.1",
+    "redis": "5.8.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/pg": "8.15.6",
+    "typescript": "5.9.3"
+  }
+}

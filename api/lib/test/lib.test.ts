@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { test } from 'node:test';
+import { Fail, negotiate } from '../errors.ts';
+import { Router } from '../http.ts';
+import { signClientToken, verifyClientToken, InvalidToken } from '../token.ts';
+import { int, intList, only, oneOf, str } from '../valid.ts';
+
+test('negotiate picks uz/ru/en by q-value, default uz', () => {
+  assert.equal(negotiate(undefined), 'uz');
+  assert.equal(negotiate('ru-RU,ru;q=0.9,en;q=0.8'), 'ru');
+  assert.equal(negotiate('de,en;q=0.5,ru;q=0.7'), 'ru');
+  assert.equal(negotiate('fr'), 'uz');
+});
+
+test('router matches params and reports wrong method', () => {
+  const r = new Router().get('/v1/listings/:id', () => ({ status: 200 }));
+  const m = r.match('GET', '/v1/listings/42');
+  assert.ok(m && m !== 'method');
+  assert.deepEqual((m as { params: Record<string, string> }).params, { id: '42' });
+  assert.equal(r.match('POST', '/v1/listings/42'), 'method');
+  assert.equal(r.match('GET', '/v1/other'), null);
+});
+
+test('validators name the bad field', () => {
+  assert.throws(() => only({ a: 1, x: 2 }, ['a']), (e: Fail) => e.details.field === 'x');
+  assert.equal(str({ s: '  hi ' }, 's'), 'hi');
+  assert.throws(() => int({ n: 1.5 }, 'n'), (e: Fail) => e.code === 'VALIDATION_ERROR' && e.details.field === 'n');
+  assert.deepEqual(intList({ l: [2, 2, 3] }, 'l'), [2, 3]);
+  assert.equal(oneOf({ k: 'ru' }, 'k', ['uz', 'ru'] as const), 'ru');
+  assert.throws(() => oneOf({ k: 'de' }, 'k', ['uz', 'ru'] as const));
+});
+
+test('client token round trip and rejection', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const other = generateKeyPairSync('ed25519');
+  const t = signClientToken(privateKey, { sub: 'acc-1', kind: 'client', tg: 7 }, 60);
+  assert.equal(verifyClientToken(publicKey, t).sub, 'acc-1');
+  assert.throws(() => verifyClientToken(other.publicKey, t), InvalidToken);
+  const expired = signClientToken(privateKey, { sub: 'acc-1', kind: 'client', tg: 7 }, 60, Math.floor(Date.now() / 1000) - 3600);
+  assert.throws(() => verifyClientToken(publicKey, expired), InvalidToken);
+  const [h, , s] = t.split('.');
+  const forged = `${h}.${Buffer.from(JSON.stringify({ sub: 'acc-2', kind: 'realtor' })).toString('base64url')}.${s}`;
+  assert.throws(() => verifyClientToken(publicKey, forged), InvalidToken);
+});

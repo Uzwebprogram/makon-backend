@@ -1,0 +1,243 @@
+import pg from 'pg';
+import { integer, optional, required, url } from '../../lib/env.ts';
+import { Fail } from '../../lib/errors.ts';
+import { audit, auditList, customer, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
+import { uuidv7 } from '../../lib/ids.ts';
+import { loadKey, signClientToken } from '../../lib/token.ts';
+import { bool, oneOf, only, qOne, qStr, reqStr, str, strList, uuidParam } from '../../lib/valid.ts';
+import { GRANTABLE, KeycloakAdmin, type StaffRole } from './keycloak.ts';
+import { verifyInitData, type TelegramUser } from './telegram.ts';
+
+/**
+ * Accounts: Telegram sign-in for the mini-app (clients, owners, realtors), profiles, realtor
+ * verification, and the staff directory (a thin wrapper over Keycloak; staff sign in to Keycloak directly).
+ */
+const S = 'accounts';
+const pool = new pg.Pool({ connectionTimeoutMillis: 4000, max: 10 });
+const botToken = optional('TELEGRAM_BOT_TOKEN');
+const devLogin = optional('TELEGRAM_DEV_LOGIN') === 'on' && process.env.NODE_ENV !== 'production';
+const privateKey = loadKey(required('CLIENT_TOKEN_PRIVATE_KEY'), 'private');
+const tokenTtl = integer('CLIENT_TOKEN_TTL_SECONDS', 3600, 60, 86400);
+const initMaxAge = integer('INIT_DATA_MAX_AGE_SECONDS', 86400, 60, 7 * 86400);
+const kc = new KeycloakAdmin({
+  url: url('KEYCLOAK_URL', ''), realm: optional('KEYCLOAK_REALM', 'makon-staff'),
+  clientId: optional('KEYCLOAK_ADMIN_CLIENT_ID', 'makon-staff-admin'), clientSecret: optional('KEYCLOAK_ADMIN_CLIENT_SECRET'),
+});
+
+const SUPPORT = ['SUPPORT', 'MARKETER', 'MODERATOR'];
+const ACCOUNT_COLS = `a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.photo_url, a.lang, a.notify_mode, a.kind, a.status,
+  a.blocked_reason, a.rating, a.rating_count, a.created_at, a.last_seen_at`;
+
+function me(a: Record<string, any>) {
+  return {
+    id: a.id, first_name: a.first_name, last_name: a.last_name, username: a.username, photo_url: a.photo_url,
+    lang: a.lang, notify_mode: a.notify_mode, kind: a.kind,
+    rating: a.rating === null ? null : Number(a.rating), rating_count: a.rating_count,
+    realtor: a.verification ? { agency: a.agency, verification: a.verification, plan: a.plan } : null,
+  };
+}
+
+async function upsertTelegramUser(u: TelegramUser) {
+  const lang = ['uz', 'ru', 'en'].includes(u.language_code ?? '') ? u.language_code : 'ru';
+  const row = (await pool.query(
+    `INSERT INTO accounts.account (id, telegram_id, first_name, last_name, username, photo_url, lang, allows_write_to_pm)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (telegram_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
+       username = excluded.username, photo_url = excluded.photo_url, allows_write_to_pm = excluded.allows_write_to_pm, last_seen_at = now()
+     RETURNING id`,
+    [uuidv7(), u.id, (u.first_name ?? '').slice(0, 64), (u.last_name ?? '').slice(0, 64), u.username?.slice(0, 64) ?? null,
+      u.photo_url?.slice(0, 500) ?? null, lang, Boolean(u.allows_write_to_pm)])).rows[0];
+  return loadAccount(row.id);
+}
+
+async function loadAccount(id: string) {
+  const a = (await pool.query(
+    `SELECT ${ACCOUNT_COLS}, r.agency, r.verification, r.plan FROM accounts.account a
+     LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id WHERE a.id = $1`, [id])).rows[0];
+  if (!a) throw new Fail('NOT_FOUND');
+  return a;
+}
+
+const r = new Router();
+
+// ---- client sign-in -------------------------------------------------------------------------
+r.post('/v1/auth/telegram', async c => {
+  const body = await c.json();
+  only(body, ['init_data', 'dev_user']);
+  let user: TelegramUser | null = null;
+  if (typeof body.init_data === 'string' && body.init_data) {
+    user = verifyInitData(body.init_data, botToken, initMaxAge)?.user ?? null;
+  } else if (devLogin && body.dev_user && typeof body.dev_user === 'object') {
+    // Local development outside Telegram only (TELEGRAM_DEV_LOGIN=on, never in production).
+    const d = body.dev_user as Record<string, unknown>;
+    if (Number.isSafeInteger(d.id) && typeof d.first_name === 'string') user = d as unknown as TelegramUser;
+  }
+  if (!user) throw new Fail('TELEGRAM_INIT_DATA_INVALID');
+  const a = await upsertTelegramUser(user);
+  if (a.status === 'blocked') throw new Fail('ACCOUNT_BLOCKED');
+  const token = signClientToken(privateKey, { sub: a.id, kind: a.verification === 'verified' ? 'realtor' : a.kind, tg: Number(a.telegram_id) }, tokenTtl);
+  return ok({ access_token: token, token_type: 'Bearer', expires_in: tokenTtl, account: me(a) });
+});
+
+r.get('/v1/me', async c => ok(me(await loadAccount(customer(c.who)))));
+r.patch('/v1/me', async c => {
+  const id = customer(c.who);
+  const b = await c.json();
+  only(b, ['lang', 'notify_mode', 'kind']);
+  const lang = oneOf(b, 'lang', ['uz', 'ru', 'en'] as const, true);
+  const notify = oneOf(b, 'notify_mode', ['now', 'digest', 'off'] as const, true);
+  const kind = oneOf(b, 'kind', ['client', 'owner'] as const, true);
+  await pool.query(`UPDATE accounts.account SET lang = coalesce($2, lang), notify_mode = coalesce($3, notify_mode),
+    kind = CASE WHEN kind = 'realtor' THEN kind ELSE coalesce($4, kind) END WHERE id = $1`, [id, lang ?? null, notify ?? null, kind ?? null]);
+  return ok(me(await loadAccount(id)));
+});
+
+r.post('/v1/me/realtor-application', async c => {
+  const id = customer(c.who);
+  const b = await c.json();
+  only(b, ['agency', 'phone']);
+  const agency = str(b, 'agency', { max: 120, optional: true });
+  const phone = reqStr(b, 'phone', { pattern: /^\+?998\d{9}$/ });
+  await pool.query(
+    `INSERT INTO accounts.realtor_profile (account_id, agency, phone) VALUES ($1, $2, $3)
+     ON CONFLICT (account_id) DO UPDATE SET agency = excluded.agency, phone = excluded.phone,
+       verification = CASE WHEN accounts.realtor_profile.verification = 'verified' THEN 'verified' ELSE 'pending' END`,
+    [id, agency ?? null, phone]);
+  return ok(me(await loadAccount(id)), 201);
+});
+
+// ---- admin: clients -------------------------------------------------------------------------
+r.get('/v1/admin/clients', async c => {
+  staff(c.who, SUPPORT);
+  const { limit, offset } = paging(c.query);
+  const q = qStr(c.query, 'q');
+  const status = qOne(c.query, 'status', ['active', 'blocked'] as const);
+  const kind = qOne(c.query, 'kind', ['client', 'owner', 'realtor'] as const);
+  const rows = (await pool.query(
+    `SELECT ${ACCOUNT_COLS} FROM accounts.account a
+     WHERE ($1::text IS NULL OR lower(a.first_name || ' ' || a.last_name || ' ' || coalesce(a.username, '')) LIKE '%' || lower($1) || '%' OR a.telegram_id::text = $1)
+       AND ($2::text IS NULL OR a.status = $2) AND ($3::text IS NULL OR a.kind = $3)
+     ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5`, [q ?? null, status ?? null, kind ?? null, limit + 1, offset])).rows;
+  const total = Number((await pool.query(`SELECT count(*) FROM accounts.account`)).rows[0].count);
+  return ok(page(rows, limit, offset, { total }));
+});
+r.get('/v1/admin/clients/:id', async c => {
+  staff(c.who, SUPPORT);
+  const a = await loadAccount(uuidParam(c.params.id));
+  return ok({ ...a, realtor: a.verification ? { agency: a.agency, verification: a.verification, plan: a.plan } : null });
+});
+r.patch('/v1/admin/clients/:id/status', async c => {
+  staff(c.who, ['SUPPORT', 'MODERATOR']);
+  const id = uuidParam(c.params.id);
+  const b = await c.json();
+  only(b, ['status', 'reason']);
+  const status = oneOf(b, 'status', ['active', 'blocked'] as const)!;
+  const reason = str(b, 'reason', { max: 300, optional: status === 'active' });
+  return tx(pool, async db => {
+    const u = await db.query(`UPDATE accounts.account SET status = $2, blocked_reason = $3 WHERE id = $1 RETURNING id`, [id, status, status === 'blocked' ? reason : null]);
+    if (!u.rowCount) throw new Fail('NOT_FOUND');
+    await audit(db, S, c, status === 'blocked' ? 'client.block' : 'client.unblock', 'account', id, { reason });
+    return ok({ id, status });
+  });
+});
+
+// ---- admin: realtors ------------------------------------------------------------------------
+r.get('/v1/admin/realtors', async c => {
+  staff(c.who, ['SUPPORT', 'MODERATOR']);
+  const { limit, offset } = paging(c.query);
+  const verification = qOne(c.query, 'verification', ['pending', 'verified', 'rejected'] as const);
+  const rows = (await pool.query(
+    `SELECT a.id, a.first_name, a.last_name, a.username, a.rating, a.rating_count, a.status, r.agency, r.phone, r.verification, r.plan, r.note, r.created_at, r.decided_at
+     FROM accounts.realtor_profile r JOIN accounts.account a ON a.id = r.account_id
+     WHERE ($1::text IS NULL OR r.verification = $1) ORDER BY r.created_at DESC LIMIT $2 OFFSET $3`,
+    [verification ?? null, limit + 1, offset])).rows;
+  const counts = Object.fromEntries((await pool.query(`SELECT verification, count(*)::int AS n FROM accounts.realtor_profile GROUP BY 1`)).rows.map(x => [x.verification, x.n]));
+  return ok(page(rows, limit, offset, { counts }));
+});
+r.post('/v1/admin/realtors/:id/verify', async c => {
+  staff(c.who, ['SUPPORT', 'MODERATOR']);
+  const id = uuidParam(c.params.id);
+  const b = await c.json();
+  only(b, ['decision', 'note', 'plan']);
+  const decision = oneOf(b, 'decision', ['verified', 'rejected'] as const)!;
+  const note = str(b, 'note', { max: 500, optional: true });
+  const plan = oneOf(b, 'plan', ['free', 'paid'] as const, true);
+  return tx(pool, async db => {
+    const u = await db.query(
+      `UPDATE accounts.realtor_profile SET verification = $2, note = $3, plan = coalesce($4, plan), decided_by = $5, decided_at = now() WHERE account_id = $1 RETURNING account_id`,
+      [id, decision, note ?? null, plan ?? null, c.who.staffId]);
+    if (!u.rowCount) throw new Fail('NOT_FOUND');
+    await db.query(`UPDATE accounts.account SET kind = CASE WHEN $2 = 'verified' THEN 'realtor' ELSE 'client' END WHERE id = $1`, [id, decision]);
+    await audit(db, S, c, 'realtor.' + decision, 'account', id, { note, plan });
+    return ok({ id, verification: decision });
+  });
+});
+
+r.get('/v1/admin/stats/accounts', async c => {
+  staff(c.who);
+  const t = (await pool.query(`SELECT count(*)::int AS total,
+      count(*) FILTER (WHERE created_at > now() - interval '7 days')::int AS new_7d,
+      count(*) FILTER (WHERE last_seen_at > now() - interval '1 day')::int AS dau,
+      count(*) FILTER (WHERE last_seen_at > now() - interval '30 days')::int AS mau,
+      count(*) FILTER (WHERE status = 'blocked')::int AS blocked FROM accounts.account`)).rows[0];
+  const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, (SELECT count(*)::int FROM accounts.account WHERE created_at::date = d) AS signups
+      FROM generate_series(current_date - 29, current_date, interval '1 day') AS d ORDER BY d`)).rows;
+  const pending = Number((await pool.query(`SELECT count(*) FROM accounts.realtor_profile WHERE verification = 'pending'`)).rows[0].count);
+  return ok({ ...t, realtors_pending: pending, daily });
+});
+
+r.get('/v1/admin/audit/accounts', auditList(pool, S));
+
+// ---- admin: staff (Keycloak) ----------------------------------------------------------------
+const roleList = (b: Record<string, unknown>) => strList(b, 'roles', { maxItems: 6 })!.filter((x): x is StaffRole => (GRANTABLE as readonly string[]).includes(x));
+r.get('/v1/admin/staff', async c => { staff(c.who, ['ADMIN']); return ok({ items: await kc.list(qStr(c.query, 'q')) }); });
+r.post('/v1/admin/staff', async c => {
+  staff(c.who, ['ADMIN']);
+  const b = await c.json();
+  only(b, ['email', 'first_name', 'last_name', 'roles']);
+  const email = reqStr(b, 'email', { max: 120, pattern: /^[^@\s]+@[^@\s]+\.[^@\s]+$/ }).toLowerCase();
+  const roles = roleList(b);
+  if (!roles.length) throw new Fail('VALIDATION_ERROR', { field: 'roles', reason: 'required' });
+  const res = await kc.create({ email, firstName: reqStr(b, 'first_name', { max: 60 }), lastName: reqStr(b, 'last_name', { max: 60 }), roles });
+  await audit(pool, S, c, 'staff.create', 'staff', res.user.id, { email, roles });
+  // The temporary password is shown once; Keycloak forces a new password and TOTP on first sign-in.
+  return ok({ ...res.user, temp_password: res.tempPassword }, 201);
+});
+r.put('/v1/admin/staff/:id/roles', async c => {
+  staff(c.who, ['ADMIN']);
+  const id = uuidParam(c.params.id);
+  const b = await c.json();
+  only(b, ['roles']);
+  const current = await kc.get(id);
+  const roles = [...roleList(b), ...(current.roles.includes('ADMIN') ? ['ADMIN' as const] : [])];
+  await kc.setRoles(id, roles);
+  await audit(pool, S, c, 'staff.roles', 'staff', id, { from: current.roles, to: roles });
+  return ok(await kc.get(id));
+});
+r.patch('/v1/admin/staff/:id', async c => {
+  const actor = staff(c.who, ['ADMIN']);
+  const id = uuidParam(c.params.id);
+  const b = await c.json();
+  only(b, ['enabled']);
+  const enabled = bool(b, 'enabled')!;
+  if (id === actor && !enabled) throw new Fail('FORBIDDEN', { reason: 'cannot_block_self' });
+  await kc.setEnabled(id, enabled);
+  await audit(pool, S, c, enabled ? 'staff.enable' : 'staff.disable', 'staff', id);
+  return ok(await kc.get(id));
+});
+
+// ---- internal -------------------------------------------------------------------------------
+r.get('/internal/v1/accounts/:id', async (c: Ctx) => {
+  const a = await loadAccount(uuidParam(c.params.id));
+  return ok({ id: a.id, telegram_id: Number(a.telegram_id), lang: a.lang, notify_mode: a.notify_mode, status: a.status, first_name: a.first_name, kind: a.kind });
+});
+r.post('/internal/v1/accounts/lookup', async c => {
+  const b = await c.json();
+  const ids = strList(b, 'ids', { maxItems: 200 })!;
+  const rows = (await pool.query(`SELECT a.id, a.first_name, a.last_name, a.username, a.kind, a.rating, r.agency, r.verification, r.plan, r.phone
+    FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id WHERE a.id = ANY($1::uuid[])`, [ids])).rows;
+  return ok({ items: rows });
+});
+
+const server = serve({ port: integer('PORT', 3100, 1, 65535), router: r, internalToken: required('INTERNAL_TOKEN'), ready: () => pool.query('SELECT 1') });
+onShutdown(server, () => pool.end());
