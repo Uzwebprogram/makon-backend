@@ -6,6 +6,7 @@ import { uuidv7 } from '../../lib/ids.ts';
 import { log } from '../../lib/log.ts';
 import { InvalidToken as InvalidClientToken, loadKey, verifyClientToken } from '../../lib/token.ts';
 import { InvalidToken, Jwks, verifyStaffToken } from './jwks.ts';
+import { acceptUpload, MAX_UPLOAD, pruneImageCache, serveImage } from './img.ts';
 import { findRoute, type Auth, type Route, type Upstream } from './routes.ts';
 
 /**
@@ -32,6 +33,9 @@ const config = {
   trustProxyHops: integer('TRUST_PROXY_HOPS', 0, 0, 10),
   corsOrigins: optional('CORS_ORIGINS').split(',').map(s => s.trim()).filter(Boolean),
   timeoutMs: integer('UPSTREAM_TIMEOUT_MS', 10000, 100, 120000),
+  // A feed page shows dozens of photos, so images get their own, larger per-IP budget.
+  imgPerIp: integer('RATE_LIMIT_IMG_PER_MINUTE', 1500, 1, 1_000_000),
+  uploadsPerSubject: integer('RATE_LIMIT_UPLOADS_PER_MINUTE', 20, 1, 1000),
 };
 const jwks = new Jwks(config.keycloak.certs);
 const STAFF_ROLES = new Set(['ADMIN', 'MODERATOR', 'ANALYST', 'MARKETER', 'SUPPORT', 'FINANCE']);
@@ -159,6 +163,22 @@ async function monitor(): Promise<Record<string, unknown>> {
   return { checked_at: new Date().toISOString(), services: checks, gateway: { uptime_s: Math.round(process.uptime()), rss_mb: Math.round(mem.rss / 1048576), node: process.version } };
 }
 
+/** Reads a request body up to max bytes; a larger one is refused before it is all read. */
+function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  if (Number(req.headers['content-length'] ?? 0) > max) return Promise.reject(new Fail('VALIDATION_ERROR', { field: 'photo', reason: 'too_large' }));
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    req.on('data', (b: Buffer) => {
+      size += b.length;
+      if (size > max) { req.destroy(); reject(new Fail('VALIDATION_ERROR', { field: 'photo', reason: 'too_large' })); return; }
+      parts.push(b);
+    });
+    req.on('end', () => resolve(Buffer.concat(parts)));
+    req.on('error', reject);
+  });
+}
+
 function fail(res: ServerResponse, requestId: string, lang: Lang, f: Fail): void {
   const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId, 'Content-Language': lang };
   if (f.retryAfter !== undefined) headers['Retry-After'] = String(f.retryAfter);
@@ -189,6 +209,22 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId }).end(JSON.stringify(await monitor()));
       return;
     }
+    if (path === '/v1/me/photos' && req.method === 'POST') {
+      await limit('ip:' + clientIp(req), config.perIp);
+      const who = await authenticate(req, 'client');
+      await limit('up:' + who['x-account-id'], config.uploadsPerSubject);
+      if (!String(req.headers['content-type'] ?? '').startsWith('image/')) throw new Fail('VALIDATION_ERROR', { field: 'content-type' });
+      const body = await readBody(req, MAX_UPLOAD);
+      let saved: string;
+      try { saved = await acceptUpload(body); } catch { throw new Fail('VALIDATION_ERROR', { field: 'photo' }); }
+      res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId }).end(JSON.stringify({ path: saved }));
+      return;
+    }
+    if (path.startsWith('/v1/img/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      await limit('img:' + clientIp(req), config.imgPerIp);
+      await serveImage(req, res);
+      return;
+    }
     const route = findRoute(path);
     if (!route) throw new Fail('NOT_FOUND');
     await limit('ip:' + clientIp(req), config.perIp);
@@ -202,6 +238,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(config.port, () => log('info', 'gateway listening', { port: config.port }));
+void pruneImageCache();
+setInterval(() => void pruneImageCache(), 3600_000).unref();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => server.close(() => { void redis?.quit().catch(() => {}); process.exit(0); }));
 }

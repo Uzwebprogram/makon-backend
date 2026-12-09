@@ -13,7 +13,7 @@ export const ROUTES: Route[] = [
   // Accounts
   { prefix: /^\/v1\/auth\/telegram$/, upstream: 'accounts', auth: 'none' },
   { prefix: /^\/v1\/me$/, upstream: 'accounts', auth: 'client' },
-  { prefix: /^\/v1\/me\/(realtor-application|referral|promo|experiments|events)$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/me\/(register|realtor-application|referral|promo|experiments|events)$/, upstream: 'accounts', auth: 'client' },
   { prefix: /^\/v1\/plans$/, upstream: 'accounts', auth: 'client' },
   { prefix: /^\/v1\/admin\/(marketing|campaigns|promo|experiments|money|plans|subscriptions|payments)(\/|$)/, upstream: 'accounts', auth: 'staff' },
   { prefix: /^\/v1\/admin\/export\/payments\.csv$/, upstream: 'accounts', auth: 'staff' },
@@ -28,6 +28,8 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/(listings|districts|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'optional' },
   { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },
+  { prefix: /^\/v1\/me\/listings(\/|$)/, upstream: 'listings', auth: 'client' },
+  { prefix: /^\/v1\/admin\/moderation$/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts|complexes|agents|selection)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/listings$/, upstream: 'listings', auth: 'staff' },
   // Radar

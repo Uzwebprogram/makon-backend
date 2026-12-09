@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
+import { clientPhoto } from '../../lib/imgtoken.ts';
 import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
@@ -12,6 +13,7 @@ import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
+import { FRESH_DAYS, registerMine, startStaleWorker } from './mine.ts';
 
 /**
  * Listings: the flat catalogue (feed, filters, card, price history, market price), favourites,
@@ -21,6 +23,7 @@ const S = 'listings';
 const pool = new pg.Pool({ connectionTimeoutMillis: 4000, max: 20 });
 const internalToken = required('INTERNAL_TOKEN');
 const radarUrl = url('RADAR_URL', '');
+const accountsUrl = url('ACCOUNTS_URL', '');
 const MOD = ['MODERATOR'];
 const MOD_SUPPORT = ['MODERATOR', 'SUPPORT'];
 const OWNER_KINDS = ['verified', 'owner', 'realtor', 'unknown'] as const;
@@ -50,7 +53,8 @@ async function card(row: Record<string, any>, lang: Lang, fav: Set<number>) {
       : d?.lat != null && d?.lng != null ? { lat: Number(d.lat), lng: Number(d.lng), exact: false } : null,
     owner_kind: row.owner_kind, commission_pct: row.commission_pct,
     commission_usd: row.owner_kind === 'realtor' ? Math.round(row.price_usd * (row.commission_pct ?? 50) / 100) : 0,
-    photo: row.photos?.[0] ?? null, photos: row.photos ?? [],
+    // Opaque proxy paths: clients must not learn which site or channel a flat came from.
+    photo: clientPhoto(row.photos?.[0]), photos: (row.photos ?? []).map((p: string) => clientPhoto(p)),
     market: { delta_pct: row.market_delta_pct, price_usd: row.market_price_usd, sample: row.market_sample, label: marketLabel(row.market_delta_pct) },
     suspicious: row.suspicious, channels: row.channels, duplicates: Math.max(0, (row.channels ?? 1) - 1),
     first_seen_at: row.first_seen_at, is_favorite: fav.has(Number(row.id)),
@@ -100,7 +104,8 @@ function feedSql(q: URLSearchParams) {
   const complex = qInt(q, 'complex', 1, 1_000_000);
   if (complex) add('l.complex_id = $?', complex);
   if (f.pick === 'week') { add('l.market_delta_pct <= $?', GOOD_PCT); where.push(`l.owner_kind <> 'realtor'`, `l.suspicious = false`, `l.first_seen_at > now() - interval '14 days'`); }
-  const order = { new: 'l.first_seen_at DESC, l.id DESC', price_asc: 'l.price_usd ASC, l.id DESC', price_desc: 'l.price_usd DESC, l.id DESC', market: 'l.market_delta_pct ASC NULLS LAST, l.id DESC' }[f.pick === 'week' ? 'market' : f.sort];
+  // TZ: listings posted in Makon by owners/realtors rank above collected ones while the author keeps confirming them.
+  const order = { new: `(l.author_id IS NOT NULL AND l.confirmed_at > now() - interval '${FRESH_DAYS} days') DESC, l.first_seen_at DESC, l.id DESC`, price_asc: 'l.price_usd ASC, l.id DESC', price_desc: 'l.price_usd DESC, l.id DESC', market: 'l.market_delta_pct ASC NULLS LAST, l.id DESC' }[f.pick === 'week' ? 'market' : f.sort];
   return { where: where.join(' AND '), args, order };
 }
 export async function countFeed(query: string): Promise<number> {
@@ -120,11 +125,13 @@ r.get('/v1/listings', async c => {
 
 r.get('/v1/listings/:id', async c => {
   const id = idParam(c.params.id);
-  const row = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.agent_id, a.name AS agent_name, a.photo AS agent_photo,
+  const row = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.agent_id, l.author_id, a.name AS agent_name, a.photo AS agent_photo,
       CASE WHEN a.id IS NOT NULL THEN true ELSE l.contact_tg IS NOT NULL OR l.contact_phone IS NOT NULL END AS has_contact
     FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status <> 'archived'`, [id])).rows[0];
-  if (!row || (row.status === 'hidden')) throw new Fail('NOT_FOUND');
-  await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
+  const own = Boolean(row?.author_id && row.author_id === c.who.accountId);
+  // Hidden listings stay visible only to their author (preview while on moderation).
+  if (!row || (row.status === 'hidden' && !own)) throw new Fail('NOT_FOUND');
+  if (!own) await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
   // Clients never see where a listing was collected from (channel, site, link): only dates and prices.
   const posts = (await pool.query(`SELECT posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC LIMIT 20`, [id])).rows;
   const fav = await favSet(c.who.accountId, [id]);
@@ -133,7 +140,7 @@ r.get('/v1/listings/:id', async c => {
     ...(await card(row, c.lang, fav)),
     // A realtor's listing is handled by our realtor: their contacts in the text are masked.
     description: row.agent_name ? maskContacts(row.description) : row.description, has_contact: row.has_contact, contact_revealed: Boolean(revealed),
-    agent: row.agent_name ? { name: row.agent_name, photo: row.agent_photo } : null,
+    agent: row.agent_name ? { name: row.agent_name, photo: row.agent_photo } : null, own,
     history: posts.map(p => ({ posted_at: p.posted_at, price_usd: p.price_usd })),
     original_post: posts[0] ? (row.agent_name ? maskContacts(posts[0].text) : posts[0].text) : null,
     thresholds: { good_pct: GOOD_PCT, warn_pct: WARN_PCT },
@@ -220,6 +227,9 @@ r.get('/v1/admin/listings', async c => {
   const rooms = qInt(c.query, 'rooms', 0, 10);
   if (rooms !== undefined) add('l.rooms = $?', rooms);
   if (c.query.get('suspicious') === '1') where.push('l.suspicious');
+  const moderation = qOne(c.query, 'moderation', ['pending', 'approved', 'rejected'] as const);
+  if (moderation) add('l.moderation = $?', moderation);
+  if (c.query.get('own') === '1') where.push('l.author_id IS NOT NULL');
   const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee', 'johny'] as const);
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
@@ -483,6 +493,7 @@ registerComplexes(r, pool);
 registerAgents(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
+registerMine(r, pool, { card, accountsUrl, internalToken });
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
@@ -538,4 +549,5 @@ const stopOutbox = startDispatcher(pool, S, async ev => {
 });
 // Market prices drift as listings come and go: refresh all once an hour.
 const hourly = setInterval(() => { recompute(pool).catch(() => {}); }, 3600_000);
-onShutdown(server, async () => { stopOutbox(); clearInterval(hourly); await pool.end(); });
+const stopStale = startStaleWorker(pool);
+onShutdown(server, async () => { stopOutbox(); stopStale(); clearInterval(hourly); await pool.end(); });

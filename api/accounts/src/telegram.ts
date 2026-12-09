@@ -37,3 +37,33 @@ export function signInitData(user: TelegramUser, botToken: string, authDate = Ma
   params.set('hash', createHmac('sha256', secret).update(check).digest('hex'));
   return params.toString();
 }
+
+/**
+ * Verifies the contact a user shared from the Mini App (WebApp.requestContact). Telegram signs that
+ * response like init data: "contact=<json>&auth_date=..&hash=..". Returns the Telegram user id and the
+ * phone in +998XXXXXXXXX form, or null.
+ */
+export function verifyContact(raw: string, botToken: string, maxAgeSeconds: number, now = Math.floor(Date.now() / 1000)): { userId: number; phone: string } | null {
+  if (!raw || raw.length > 4096 || !botToken) return null;
+  const params = new URLSearchParams(raw);
+  const hash = params.get('hash');
+  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
+  params.delete('hash');
+  const check = [...params.entries()].map(([k, v]) => `${k}=${v}`).sort().join('\n');
+  const secret = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  if (!sameSecret(hash, createHmac('sha256', secret).update(check).digest('hex'))) return null;
+  const authDate = Number(params.get('auth_date'));
+  if (!Number.isSafeInteger(authDate) || authDate > now + 60 || now - authDate > maxAgeSeconds) return null;
+  let contact: { user_id?: number; phone_number?: string };
+  try { contact = JSON.parse(params.get('contact') ?? ''); } catch { return null; }
+  const phone = normalizePhone(contact?.phone_number ?? null);
+  if (!phone || !Number.isSafeInteger(contact.user_id)) return null;
+  return { userId: Number(contact.user_id), phone };
+}
+
+/** +998XXXXXXXXX for Uzbek numbers (with or without +, 998 or a leading 8), otherwise null. */
+export function normalizePhone(raw: string | null): string | null {
+  const d = (raw ?? '').replace(/\D/g, '');
+  const local = d.length === 12 && d.startsWith('998') ? d.slice(3) : d.length === 9 ? d : null;
+  return local && /^[0-9]{9}$/.test(local) ? '+998' + local : null;
+}
