@@ -1,0 +1,66 @@
+{
+ "id": 639662,
+ "title": "Yashnabod tumani kadishvada 1 xonali kvartira ijaraga beriladi",
+ "deal_type": 2,
+ "property_type": 1,
+ "category": 4,
+ "advertiser_type": 1,
+ "description": "Yashnabod tumani tuzel1 da 1 xonali kvartira ijaraga beriladi\nnarxi 300$\nMo'ljal: Tuzel bozori",
+ "address_line": "город Ташкент, Яшнабадский район",
+ "phone_number": "+998901234567",
+ "location": {
+  "latitude": 41.284305172793445,
+  "longitude": 69.35181573989604
+ },
+ "status": 1,
+ "district": {
+  "id": 153,
+  "name": "Яшнабадский район"
+ },
+ "region": {
+  "id": 59,
+  "name": "город Ташкент"
+ },
+ "media": [
+  {
+   "file": {
+    "id": 2,
+    "url": "https://cdn.joymeemedia.uz/a2.jpg"
+   },
+   "order": 1,
+   "is_cover": false
+  },
+  {
+   "file": {
+    "id": 1,
+    "url": "https://cdn.joymeemedia.uz/a.jpg"
+   },
+   "order": 0,
+   "is_cover": true
+  }
+ ],
+ "pricing": {
+  "currency": 2,
+  "price": "300.00",
+  "price_from": null,
+  "price_to": null,
+  "currency_display": "y.e"
+ },
+ "seller": {
+  "id": 1,
+  "first_name": "X",
+  "last_name": "",
+  "is_verified": false,
+  "agency": null
+ },
+ "detail": {
+  "area_m2": "42.00",
+  "repair": 3,
+  "room_quantity": 1,
+  "apartment_type": 1,
+  "floor_number": 2,
+  "floors_count": 9
+ },
+ "ads_at": "2026-12-09T11:59:02.067624+05:00",
+ "previous_price": null
+}

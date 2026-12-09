@@ -3,6 +3,7 @@ import { integer, required } from '../../lib/env.ts';
 import { Fail } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Router, serve, staff, tx } from '../../lib/http.ts';
 import { idParam, int, oneOf, only, qOne, qStr, reqStr, str } from '../../lib/valid.ts';
+import { registerParsers } from './parsers.ts';
 
 /**
  * Operations: data sources (Telegram channels), pipeline run log, tunable settings, bot/app texts,
@@ -222,6 +223,7 @@ r.get('/v1/admin/export/pipeline-runs.csv', async c => {
 });
 
 r.get('/v1/admin/audit/operations', auditList(pool, S));
+registerParsers(r, pool);
 
 // ---- internal (pipeline) --------------------------------------------------------------------
 r.get('/internal/v1/sources', async () => {

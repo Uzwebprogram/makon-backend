@@ -211,6 +211,8 @@ r.get('/v1/admin/listings', async c => {
   const rooms = qInt(c.query, 'rooms', 0, 10);
   if (rooms !== undefined) add('l.rooms = $?', rooms);
   if (c.query.get('suspicious') === '1') where.push('l.suspicious');
+  const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee'] as const);
+  if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
   const rows = (await pool.query(`SELECT ${CARD_COLS}, l.views, l.hidden_reason, d.name_ru AS district_name,
@@ -226,7 +228,7 @@ r.get('/v1/admin/listings/:id', async c => {
   const id = idParam(c.params.id);
   const l = (await pool.query(`SELECT l.*, d.name_ru AS district_name FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = $1`, [id])).rows[0];
   if (!l) throw new Fail('NOT_FOUND');
-  const posts = (await pool.query(`SELECT id, channel, message_id, posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC`, [id])).rows;
+  const posts = (await pool.query(`SELECT id, channel, message_id, posted_at, price_usd, text, url, source FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC`, [id])).rows;
   const reports = (await pool.query(`SELECT id, kind, comment, status, created_at FROM listings.report WHERE listing_id = $1 ORDER BY created_at DESC`, [id])).rows;
   const dups = (await pool.query(`SELECT id, listing_a, listing_b, score, reason, status FROM listings.duplicate_candidate WHERE listing_a = $1 OR listing_b = $1`, [id])).rows;
   const stats = (await pool.query(`SELECT (SELECT count(*) FROM listings.favorite WHERE listing_id = $1)::int AS favorites,
@@ -469,10 +471,12 @@ registerCollections(r, pool, countFeed);
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
 // ---- internal -------------------------------------------------------------------------------
+const SOURCES = ['telegram', 'olx', 'joymee'] as const;
 r.post('/internal/v1/ingest', async c => {
   const b = await c.json();
   const x: IngestInput = {
-    channel: reqStr(b, 'channel', { max: 64, pattern: /^@?[A-Za-z0-9_]{3,64}$/ }).replace(/^@?/, '@'),
+    source: oneOf(b, 'source', SOURCES, true) ?? 'telegram',
+    channel: '',
     message_id: int(b, 'message_id', { min: 1 })!,
     posted_at: reqStr(b, 'posted_at', { max: 40 }),
     text: reqStr(b, 'text', { max: 8000 }),
@@ -489,7 +493,15 @@ r.post('/internal/v1/ingest', async c => {
     phone: str(b, 'phone', { max: 20, optional: true }) ?? null,
     telegram: str(b, 'telegram', { max: 64, optional: true }) ?? null,
     description: str(b, 'description', { max: 4000, optional: true }) ?? '',
+    url: str(b, 'url', { max: 500, optional: true, pattern: /^https:\/\/[^\s]+$/ }) ?? null,
+    lat: num(b, 'lat', { min: 40.9, max: 41.6, optional: true }) ?? null,
+    lng: num(b, 'lng', { min: 68.9, max: 69.8, optional: true }) ?? null,
+    deal: oneOf(b, 'deal', ['rent', 'sale'] as const, true) ?? 'rent',
   };
+  // Telegram posts carry the channel handle; site ads carry the site host (olx.uz, joymee.uz).
+  x.channel = x.source === 'telegram'
+    ? reqStr(b, 'channel', { max: 64, pattern: /^@?[A-Za-z0-9_]{3,64}$/ }).replace(/^@?/, '@')
+    : reqStr(b, 'channel', { max: 64, pattern: /^[a-z0-9.-]+\.[a-z]{2,}$/ });
   if (Number.isNaN(Date.parse(x.posted_at))) throw new Fail('VALIDATION_ERROR', { field: 'posted_at' });
   return ok(await tx(pool, db => ingest(db, x)));
 });

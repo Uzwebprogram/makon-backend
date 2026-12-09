@@ -38,7 +38,7 @@ export const ROUTES: Route[] = [
   // Operations
   { prefix: /^\/v1\/content\/[a-z0-9_.]+$/, upstream: 'operations', auth: 'none' },
   { prefix: /^\/v1\/me\/tickets$/, upstream: 'operations', auth: 'client' },
-  { prefix: /^\/v1\/admin\/(sources|pipeline|settings|content|tickets)(\/|$)/, upstream: 'operations', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(sources|pipeline|parsers|settings|content|tickets)(\/|$)/, upstream: 'operations', auth: 'staff' },
   { prefix: /^\/v1\/admin\/audit\/operations$/, upstream: 'operations', auth: 'staff' },
   // Telegram bot webhook (the bot checks Telegram's secret token header)
   { prefix: /^\/v1\/telegram\/webhook$/, upstream: 'bot', auth: 'none' },

@@ -3,7 +3,7 @@
 ## Схема
 
 ```
- Telegram-каналы ──► pipeline (Python) ──► listings ──outbox──► radar ──outbox──► telegram-bot ──► клиент в Telegram
+ Telegram-каналы, OLX.uz, joymee.uz ──► pipeline (Python) ──► listings ──outbox──► radar ──outbox──► telegram-bot ──► клиент в Telegram
                          │                    ▲                   │  ▲
                          └──► operations      │                   │  └── accounts (язык, режим уведомлений)
                               (источники,     │                   │
@@ -23,7 +23,7 @@
 | accounts | `account`, `realtor_profile`, аудит | вход по Telegram `initData` (HMAC), выпуск клиентского токена, профиль, заявка риелтора, блокировки, управление сотрудниками через Keycloak Admin API |
 | listings | `district`, `listing`, `post`, `duplicate_candidate`, `report`, `favorite`, `contact_reveal`, outbox, аудит | приём разобранных постов, склейка повторных публикаций, кандидаты в повторы, рыночная медиана, лента и фильтры, разбор поискового запроса |
 | radar | `request`, `match`, `offer`, inbox, outbox, аудит | заявки клиентов, совпадения новых объявлений, предложения от хозяев и риелторов с дневными квотами, дайджест 09:00 и 19:00 (Ташкент) |
-| operations | `source`, `pipeline_run`, `setting`, `content`, `ticket`, аудит | список каналов, журнал конвейера, настройки, тексты на трёх языках, поддержка |
+| operations | `source`, `pipeline_run`, `parser`, `parser_run`, `parser_item`, `setting`, `content`, `ticket`, аудит | список каналов, журнал конвейера, настройки, тексты на трёх языках, поддержка |
 | telegram-bot | нет | webhook (`/start`, `/help`, кнопка mini-app), отправка уведомлений по шаблонам uz/ru/en |
 | pipeline | нет | опрос каналов, извлечение полей (комнаты, площадь, этаж, цена, район, телефон, кто сдаёт), отсев не-аренды |
 

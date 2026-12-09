@@ -85,6 +85,8 @@ run telegram-bot PORT=3500 MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.v
 # pipeline (rule-based extraction) and the Telegram channel collector (public t.me/s pages)
 (cd /app/py && exec env PORT=3600 python3 -m pipeline.server) &
 (cd /app/py && exec python3 -m pipeline.collector) &
+# site parsers (OLX.uz, joymee.uz): schedule and run log live in Operations, see the admin page "Парсеры"
+(cd /app/py && exec python3 -m pipeline.parsers.runner) &
 sleep 2
 run gateway PORT=${PORT:-8080} PIPELINE_URL=http://127.0.0.1:3600 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:9} TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1} \
   CORS_ORIGINS=${CORS_ORIGINS:-https://makon-mini-app.vercel.app,https://makon-arm.vercel.app}

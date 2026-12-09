@@ -1,6 +1,6 @@
 # All-in-one image for hosts that allow a single service (e.g. Railway free plan).
 # Runs PostgreSQL, accounts, listings, radar, operations, telegram-bot and the gateway in one container.
-# Also runs the Python pipeline and the Telegram channel collector. Keycloak runs as a separate service.
+# Also runs the Python pipeline, the Telegram channel collector and the OLX.uz / joymee.uz site parsers. Keycloak runs as a separate service.
 # Mount a volume at /data to keep the database and generated secrets between deploys.
 FROM node:24-bookworm-slim
 RUN apt-get update \

@@ -1,0 +1,58 @@
+{
+ "page": 1,
+ "total_pages": 3113,
+ "next": "https://api.joymee.uz/api/v1/announcement/?page=2",
+ "previous": null,
+ "total_count": 90362,
+ "filtered_count": 12583,
+ "results": [
+  {
+   "id": 639662,
+   "title": "Yashnabod tumani kadishvada 1 xonali kvartira ijaraga beriladi",
+   "pricing": {
+    "currency": 2,
+    "price": "300.00",
+    "price_from": null,
+    "price_to": null,
+    "currency_display": "y.e"
+   },
+   "status": 1,
+   "subscription": 2,
+   "image": "https://cdn.joymeemedia.uz/a.jpg",
+   "ads_at": "2026-12-09T11:59:02.067624+05:00",
+   "address_line": "город Ташкент, Яшнабадский район"
+  },
+  {
+   "id": 640131,
+   "title": "Сдаётся в аренду 2-ком/6/9 квартира на Юнусабадском районе Бодомзор",
+   "pricing": {
+    "currency": 1,
+    "price": "7000000.00",
+    "price_from": null,
+    "price_to": null,
+    "currency_display": "so'm"
+   },
+   "status": 1,
+   "subscription": null,
+   "image": "https://cdn.joymeemedia.uz/b.jpg",
+   "ads_at": "2026-12-09T12:17:52.148444+05:00",
+   "address_line": "город Ташкент, Юнусабадский район"
+  },
+  {
+   "id": 612018,
+   "title": "Arenda 2kom Algoritm",
+   "pricing": {
+    "currency": 2,
+    "price": "450.00",
+    "price_from": null,
+    "price_to": null,
+    "currency_display": "y.e"
+   },
+   "status": 1,
+   "subscription": null,
+   "image": "https://cdn.joymeemedia.uz/c.jpg",
+   "ads_at": "2026-12-08T09:16:46.153391+05:00",
+   "address_line": "Ташкентская область, Бекабад"
+  }
+ ]
+}
