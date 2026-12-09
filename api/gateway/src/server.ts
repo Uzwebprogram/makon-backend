@@ -192,7 +192,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId }).end(JSON.stringify(await monitor()));
       return;
     }
-    if (path === '/v1/img' && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (path.startsWith('/v1/img/') && (req.method === 'GET' || req.method === 'HEAD')) {
       await limit('img:' + clientIp(req), config.imgPerIp);
       await serveImage(req, res);
       return;

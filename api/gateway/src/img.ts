@@ -4,26 +4,26 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { onPhotoHost, openPhoto } from '../../lib/imgtoken.ts';
 import { log } from '../../lib/log.ts';
 
 /**
- * GET /v1/img?u=<https photo url>&w=<width>
+ * GET /v1/img/<token>?w=<width>
  *
  * Listing photos come from OLX, joymee and Telegram at full size (often 1000 px+ JPEG). This resizes
  * them to the width the phone actually shows, re-encodes as WebP (JPEG for the rare client without
  * WebP) and keeps the result on disk, so every later request is a file read with a one-year cache.
  *
- * Only https URLs on the allowlisted photo hosts are fetched (no SSRF into the private network),
- * redirects are re-checked against the list, and size and time are capped. If anything fails the
- * client is redirected to the original photo, so a picture never disappears because of the proxy.
+ * The token is the photo URL sealed by the listings service (lib/imgtoken.ts), so clients never see
+ * where a photo, and so a flat, came from, and cannot make the proxy fetch anything else. Only https
+ * URLs on the photo hosts are fetched, redirects are re-checked, size and time are capped. If the
+ * origin fails the client gets a neutral beige tile (briefly cached), never a link to the source.
  */
 
 /** Widths the mini-app asks for: a tiny blurred placeholder, thumbnails, card and full screen. */
 export const WIDTHS = [32, 240, 480, 800, 1200] as const;
-const DEFAULT_HOSTS = 'apollo.olxcdn.com,olxcdn.com,joymeemedia.uz,joymee.uz,telesco.pe,telegram-cdn.org,cdn-telegram.org';
 const MAX_BYTES = 15 * 1024 * 1024;
 
-const hosts = (process.env.IMG_HOSTS ?? DEFAULT_HOSTS).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const cacheDir = process.env.IMG_CACHE_DIR || join(tmpdir(), 'makon-img');
 const cacheLimit = Number(process.env.IMG_CACHE_MB ?? 2048) * 1024 * 1024;
 
@@ -39,13 +39,12 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function allowedUrl(raw: string | null): URL | null {
-  if (!raw || raw.length > 2000) return null;
-  let u: URL;
-  try { u = new URL(raw); } catch { return null; }
-  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null;
-  const h = u.hostname.toLowerCase();
-  return hosts.some(a => h === a || h.endsWith('.' + a)) ? u : null;
+  return raw ? onPhotoHost(raw) : null;
 }
+
+let blank: Promise<Buffer> | null = null;
+/** Neutral tile in the app's beige, shown when the origin photo cannot be had. */
+const placeholder = () => (blank ??= sharp({ create: { width: 8, height: 6, channels: 3, background: '#E3D7C4' } }).png().toBuffer());
 
 /** Follows at most 3 redirects, each checked against the allowlist; returns the image bytes. */
 async function download(url: URL): Promise<Buffer> {
@@ -84,12 +83,12 @@ async function render(url: URL, width: number, format: 'webp' | 'jpeg', file: st
 }
 
 export async function serveImage(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
-  const raw = q.get('u');
-  const url = allowedUrl(raw);
+  const parsed = new URL(req.url ?? '/', 'http://localhost');
+  const q = parsed.searchParams;
+  const url = allowedUrl(openPhoto(parsed.pathname.slice('/v1/img/'.length)));
   const w = Number(q.get('w'));
   const width = WIDTHS.find(x => x >= w) ?? WIDTHS[WIDTHS.length - 1];
-  if (!url) { res.writeHead(400, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('bad image url'); return; }
+  if (!url) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('not found'); return; }
 
   const format = /image\/webp/.test(String(req.headers.accept ?? '')) ? 'webp' : 'jpeg';
   const key = createHash('sha256').update(`${url.href}|${width}|${format}`).digest('hex');
@@ -109,8 +108,9 @@ export async function serveImage(req: IncomingMessage, res: ServerResponse): Pro
     }
     res.writeHead(200, { ...headers, 'Content-Length': body.length }).end(req.method === 'HEAD' ? undefined : body);
   } catch (err) {
-    log('warn', 'image proxy fell back to the original', { host: url.hostname, error: String((err as Error)?.message ?? err) });
-    res.writeHead(302, { Location: url.href, 'Cache-Control': 'public, max-age=300' }).end();
+    log('warn', 'image proxy served a placeholder', { host: url.hostname, error: String((err as Error)?.message ?? err) });
+    const tile = await placeholder();
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': tile.length, 'Cache-Control': 'public, max-age=120', 'X-Content-Type-Options': 'nosniff' }).end(req.method === 'HEAD' ? undefined : tile);
   }
 }
 

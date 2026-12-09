@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
+import { clientPhoto } from '../../lib/imgtoken.ts';
 import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
@@ -48,7 +49,8 @@ async function card(row: Record<string, any>, lang: Lang, fav: Set<number>) {
       : d?.lat != null && d?.lng != null ? { lat: Number(d.lat), lng: Number(d.lng), exact: false } : null,
     owner_kind: row.owner_kind, commission_pct: row.commission_pct,
     commission_usd: row.owner_kind === 'realtor' ? Math.round(row.price_usd * (row.commission_pct ?? 50) / 100) : 0,
-    photo: row.photos?.[0] ?? null, photos: row.photos ?? [],
+    // Opaque proxy paths: clients must not learn which site or channel a flat came from.
+    photo: clientPhoto(row.photos?.[0]), photos: (row.photos ?? []).map((p: string) => clientPhoto(p)),
     market: { delta_pct: row.market_delta_pct, price_usd: row.market_price_usd, sample: row.market_sample, label: marketLabel(row.market_delta_pct) },
     suspicious: row.suspicious, channels: row.channels, duplicates: Math.max(0, (row.channels ?? 1) - 1),
     first_seen_at: row.first_seen_at, is_favorite: fav.has(Number(row.id)),

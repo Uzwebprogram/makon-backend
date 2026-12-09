@@ -1,3 +1,4 @@
+import { clientPhoto } from '../../lib/imgtoken.ts';
 import type { Pool } from 'pg';
 import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, ok, staff, tx, type Router } from '../../lib/http.ts';
@@ -76,7 +77,7 @@ export function registerCollections(r: Router, pool: Pool, countFeed: (query: st
   r.get('/v1/collections', async c => {
     const rows = (await pool.query(`SELECT * FROM listings.collection WHERE active ORDER BY sort, id`)).rows;
     const items = await Promise.all(rows.map(async x => ({
-      id: Number(x.id), slug: x.slug, title: t(x, 'title', c.lang), subtitle: t(x, 'subtitle', c.lang), query: x.query, cover: x.cover, count: await countFeed(x.query),
+      id: Number(x.id), slug: x.slug, title: t(x, 'title', c.lang), subtitle: t(x, 'subtitle', c.lang), query: x.query, cover: clientPhoto(x.cover), count: await countFeed(x.query),
     })));
     return ok({ items: items.filter(x => x.count > 0) });
   });
@@ -93,7 +94,7 @@ export function registerCollections(r: Router, pool: Pool, countFeed: (query: st
       ORDER BY b.sort, b.id DESC LIMIT 10`, [placement, c.lang])).rows;
     return ok({
       items: rows.map(x => ({
-        id: Number(x.id), title: t(x, 'title', c.lang), text: t(x, 'text', c.lang), image: x.image, action: x.action, target: x.target,
+        id: Number(x.id), title: t(x, 'title', c.lang), text: t(x, 'text', c.lang), image: clientPhoto(x.image), action: x.action, target: x.target,
         collection: x.collection_slug ? { slug: x.collection_slug, query: x.collection_query, title: null } : null,
         experiment: x.experiment, variant: x.variant,
       })),
