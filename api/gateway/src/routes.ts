@@ -6,7 +6,7 @@
  *   staff    - Keycloak token of the makon-staff realm required (admin panel only)
  */
 export type Auth = 'none' | 'optional' | 'client' | 'staff';
-export type Upstream = 'accounts' | 'listings' | 'radar' | 'operations' | 'bot';
+export type Upstream = 'accounts' | 'listings' | 'radar' | 'operations' | 'bot' | 'pipeline';
 export type Route = { prefix: RegExp; upstream: Upstream; auth: Auth };
 
 export const ROUTES: Route[] = [
@@ -16,6 +16,11 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/me\/realtor-application$/, upstream: 'accounts', auth: 'client' },
   { prefix: /^\/v1\/admin\/(clients|realtors|staff)(\/|$)/, upstream: 'accounts', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/accounts$/, upstream: 'accounts', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(analytics\/accounts|export\/clients\.csv)$/, upstream: 'accounts', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(analytics\/listings|export\/listings\.csv)$/, upstream: 'listings', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(analytics\/radar|export\/requests\.csv)$/, upstream: 'radar', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(analytics\/pipeline|export\/pipeline-runs\.csv)$/, upstream: 'operations', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/ai\/extract$/, upstream: 'pipeline', auth: 'staff' },
   // Listings
   { prefix: /^\/v1\/(listings|districts|search)(\/|$)/, upstream: 'listings', auth: 'optional' },
   { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },

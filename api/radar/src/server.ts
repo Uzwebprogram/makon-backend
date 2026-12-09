@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
 import { Fail } from '../../lib/errors.ts';
-import { audit, auditList, customer, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
+import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
@@ -309,6 +309,40 @@ r.get('/v1/admin/radar/stats', async c => {
   const demand = (await pool.query(`SELECT d AS district_id, count(*)::int AS requests FROM radar.request, unnest(district_ids) AS d WHERE status = 'active' GROUP BY d ORDER BY requests DESC`)).rows;
   return ok({ ...t, offers_by_status: offersByStatus, demand_by_district: demand, quota: QUOTA });
 });
+r.get('/v1/admin/analytics/radar', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE']);
+  const n = days(c.query);
+  const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day,
+      (SELECT count(*)::int FROM radar.request WHERE created_at::date = d) AS requests,
+      (SELECT count(*)::int FROM radar.match WHERE created_at::date = d) AS matches,
+      (SELECT count(*)::int FROM radar.offer WHERE created_at::date = d) AS offers,
+      (SELECT count(*)::int FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at::date = d) AS notifications,
+      (SELECT count(*)::int FROM radar.request WHERE close_reason = 'found_here' AND updated_at::date = d) AS found_here
+    FROM generate_series(current_date - ($1::int - 1), current_date, interval '1 day') AS d ORDER BY d`, [n])).rows;
+  const funnel = (await pool.query(`SELECT count(*)::int AS requests,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM radar.match m WHERE m.request_id = r.id))::int AS with_matches,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM radar.offer o WHERE o.request_id = r.id))::int AS with_offers,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM radar.offer o WHERE o.request_id = r.id AND o.status = 'open'))::int AS contact_opened,
+      count(*) FILTER (WHERE r.close_reason = 'found_here')::int AS found_here
+    FROM radar.request r WHERE r.created_at > now() - make_interval(days => $1)`, [n])).rows[0];
+  const closeReasons = (await pool.query(`SELECT coalesce(close_reason, 'other') AS reason, count(*)::int AS requests FROM radar.request
+    WHERE status = 'closed' AND updated_at > now() - make_interval(days => $1) GROUP BY 1 ORDER BY 2 DESC`, [n])).rows;
+  return ok({ days: n, daily, funnel, close_reasons: closeReasons });
+});
+
+r.get('/v1/admin/export/requests.csv', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE', 'SUPPORT', 'MODERATOR']);
+  const n = days(c.query, 90);
+  const rows = (await pool.query(`SELECT r.id, r.account_id, r.deal, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.owners_only,
+      r.raw_text, r.status, r.close_reason, r.created_at,
+      (SELECT count(*) FROM radar.match m WHERE m.request_id = r.id) AS matches,
+      (SELECT count(*) FROM radar.offer o WHERE o.request_id = r.id) AS offers
+    FROM radar.request r WHERE r.created_at > now() - make_interval(days => $1) ORDER BY r.created_at DESC LIMIT 100000`, [n])).rows;
+  return csv(`makon-requests-${n}d.csv`, [['id', 'ID'], ['account_id', 'Клиент'], ['deal', 'Сделка'], ['district_ids', 'Районы (id)'], ['rooms', 'Комнаты'],
+    ['price_min', 'Цена от'], ['price_max', 'Цена до'], ['move_in', 'Заезд'], ['household', 'Кто живёт'], ['owners_only', 'Только хозяева'],
+    ['raw_text', 'Текст запроса'], ['status', 'Статус'], ['close_reason', 'Причина закрытия'], ['created_at', 'Создана'], ['matches', 'Совпадений'], ['offers', 'Предложений']], rows);
+});
+
 r.get('/v1/admin/audit/radar', auditList(pool, S));
 
 // ---- internal -------------------------------------------------------------------------------

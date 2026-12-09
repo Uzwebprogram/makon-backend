@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { integer, required } from '../../lib/env.ts';
 import { Fail } from '../../lib/errors.ts';
-import { audit, auditList, customer, ok, onShutdown, page, paging, Router, serve, staff, tx } from '../../lib/http.ts';
+import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Router, serve, staff, tx } from '../../lib/http.ts';
 import { idParam, int, oneOf, only, qOne, qStr, reqStr, str } from '../../lib/valid.ts';
 
 /**
@@ -191,6 +191,34 @@ r.patch('/v1/admin/tickets/:id', async c => {
   if (!u.rowCount) throw new Fail('NOT_FOUND');
   await audit(pool, S, c, 'ticket.status', 'ticket', id, { status });
   return ok({ id, status });
+});
+
+r.get('/v1/admin/analytics/pipeline', async c => {
+  staff(c.who, ['ANALYST']);
+  const n = days(c.query);
+  const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day,
+      coalesce(sum(r.posts_in), 0)::int AS posts_in, coalesce(sum(r.skipped), 0)::int AS skipped,
+      coalesce(sum(r.listings_created), 0)::int AS created, coalesce(sum(r.reposts), 0)::int AS reposts, coalesce(sum(r.errors), 0)::int AS errors
+    FROM generate_series(current_date - ($1::int - 1), current_date, interval '1 day') AS d
+    LEFT JOIN operations.pipeline_run r ON r.started_at::date = d GROUP BY d ORDER BY d`, [n])).rows;
+  const bySource = (await pool.query(`SELECT s.id, s.handle, s.title, s.status, s.last_polled_at,
+      coalesce(sum(r.posts_in), 0)::int AS posts_in, coalesce(sum(r.skipped), 0)::int AS skipped,
+      coalesce(sum(r.listings_created), 0)::int AS created, coalesce(sum(r.reposts), 0)::int AS reposts, coalesce(sum(r.errors), 0)::int AS errors,
+      count(r.id) FILTER (WHERE r.status = 'failed')::int AS failed_runs,
+      (SELECT error_sample FROM operations.pipeline_run x WHERE x.source_id = s.id AND x.error_sample IS NOT NULL ORDER BY x.started_at DESC LIMIT 1) AS last_error
+    FROM operations.source s LEFT JOIN operations.pipeline_run r ON r.source_id = s.id AND r.started_at > now() - make_interval(days => $1)
+    WHERE s.status <> 'removed' GROUP BY s.id ORDER BY posts_in DESC`, [n])).rows;
+  return ok({ days: n, daily, by_source: bySource.map(x => ({ ...x, id: Number(x.id) })) });
+});
+
+r.get('/v1/admin/export/pipeline-runs.csv', async c => {
+  staff(c.who, ['ANALYST']);
+  const n = days(c.query, 30);
+  const rows = (await pool.query(`SELECT r.id, s.handle, r.started_at, r.finished_at, r.posts_in, r.skipped, r.listings_created, r.reposts, r.errors, r.status, r.error_sample
+    FROM operations.pipeline_run r LEFT JOIN operations.source s ON s.id = r.source_id
+    WHERE r.started_at > now() - make_interval(days => $1) ORDER BY r.started_at DESC LIMIT 100000`, [n])).rows;
+  return csv(`makon-pipeline-runs-${n}d.csv`, [['id', 'ID'], ['handle', 'Канал'], ['started_at', 'Начало'], ['finished_at', 'Конец'], ['posts_in', 'Постов'],
+    ['skipped', 'Пропущено'], ['listings_created', 'Новых карточек'], ['reposts', 'Повторов'], ['errors', 'Ошибок'], ['status', 'Статус'], ['error_sample', 'Ошибка']], rows);
 });
 
 r.get('/v1/admin/audit/operations', auditList(pool, S));

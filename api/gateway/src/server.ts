@@ -18,7 +18,7 @@ const config = {
   internalToken: required('INTERNAL_TOKEN'),
   upstreams: {
     accounts: url('ACCOUNTS_URL'), listings: url('LISTINGS_URL'), radar: url('RADAR_URL'),
-    operations: url('OPERATIONS_URL'), bot: url('TELEGRAM_BOT_URL', ''),
+    operations: url('OPERATIONS_URL'), bot: url('TELEGRAM_BOT_URL', ''), pipeline: url('PIPELINE_URL', ''),
   } satisfies Record<Upstream, string>,
   clientKey: loadKey(required('CLIENT_TOKEN_PUBLIC_KEY'), 'public'),
   keycloak: {
@@ -140,6 +140,25 @@ function proxy(req: IncomingMessage, res: ServerResponse, route: Route, identity
   });
 }
 
+/** Health of every upstream (and Keycloak) for the admin "Мониторинг" page. */
+async function monitor(): Promise<Record<string, unknown>> {
+  const probe = async (name: string, target: string) => {
+    const started = Date.now();
+    try {
+      const r = await fetch(target, { signal: AbortSignal.timeout(3000), headers: { 'x-internal-token': config.internalToken } });
+      return { name, ok: r.ok, status: r.status, ms: Date.now() - started };
+    } catch (err) {
+      return { name, ok: false, status: 0, ms: Date.now() - started, error: String((err as Error)?.message ?? err).slice(0, 200) };
+    }
+  };
+  const checks = await Promise.all([
+    ...Object.entries(config.upstreams).filter(([, u]) => u).map(([name, u]) => probe(name, new URL(name === 'pipeline' || name === 'bot' ? '/healthz' : '/readyz', u).toString())),
+    probe('keycloak', config.keycloak.certs),
+  ]);
+  const mem = process.memoryUsage();
+  return { checked_at: new Date().toISOString(), services: checks, gateway: { uptime_s: Math.round(process.uptime()), rss_mb: Math.round(mem.rss / 1048576), node: process.version } };
+}
+
 function fail(res: ServerResponse, requestId: string, lang: Lang, f: Fail): void {
   const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId, 'Content-Language': lang };
   if (f.retryAfter !== undefined) headers['Retry-After'] = String(f.retryAfter);
@@ -164,6 +183,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   try {
+    if (path === '/v1/admin/monitor' && req.method === 'GET') {
+      await limit('ip:' + clientIp(req), config.perIp);
+      await authenticate(req, 'staff');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId }).end(JSON.stringify(await monitor()));
+      return;
+    }
     const route = findRoute(path);
     if (!route) throw new Fail('NOT_FOUND');
     await limit('ip:' + clientIp(req), config.perIp);

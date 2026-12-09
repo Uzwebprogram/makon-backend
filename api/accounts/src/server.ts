@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { integer, optional, required, url } from '../../lib/env.ts';
 import { Fail } from '../../lib/errors.ts';
-import { audit, auditList, customer, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
+import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { uuidv7 } from '../../lib/ids.ts';
 import { loadKey, signClientToken } from '../../lib/token.ts';
 import { bool, oneOf, only, qOne, qStr, reqStr, str, strList, uuidParam } from '../../lib/valid.ts';
@@ -47,6 +47,7 @@ async function upsertTelegramUser(u: TelegramUser) {
      RETURNING id`,
     [uuidv7(), u.id, (u.first_name ?? '').slice(0, 64), (u.last_name ?? '').slice(0, 64), u.username?.slice(0, 64) ?? null,
       u.photo_url?.slice(0, 500) ?? null, lang, Boolean(u.allows_write_to_pm)])).rows[0];
+  await pool.query(`INSERT INTO accounts.activity_day (account_id) VALUES ($1) ON CONFLICT DO NOTHING`, [row.id]);
   return loadAccount(row.id);
 }
 
@@ -184,6 +185,34 @@ r.get('/v1/admin/stats/accounts', async c => {
       FROM generate_series(current_date - 29, current_date, interval '1 day') AS d ORDER BY d`)).rows;
   const pending = Number((await pool.query(`SELECT count(*) FROM accounts.realtor_profile WHERE verification = 'pending'`)).rows[0].count);
   return ok({ ...t, realtors_pending: pending, daily });
+});
+
+r.get('/v1/admin/analytics/accounts', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE']);
+  const n = days(c.query);
+  const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day,
+      (SELECT count(*)::int FROM accounts.account WHERE created_at::date = d) AS signups,
+      (SELECT count(*)::int FROM accounts.activity_day WHERE day = d) AS active,
+      (SELECT count(DISTINCT account_id)::int FROM accounts.activity_day WHERE day BETWEEN d - 29 AND d) AS mau
+    FROM (SELECT generate_series(current_date - ($1::int - 1), current_date, interval '1 day')::date AS d) g ORDER BY d`, [n])).rows;
+  const byLang = (await pool.query(`SELECT lang, count(*)::int AS accounts FROM accounts.account GROUP BY 1 ORDER BY 2 DESC`)).rows;
+  const byKind = (await pool.query(`SELECT kind, count(*)::int AS accounts FROM accounts.account GROUP BY 1 ORDER BY 2 DESC`)).rows;
+  // retention: share of each weekly signup cohort active again 7+ days after signing up
+  const cohorts = (await pool.query(`SELECT to_char(date_trunc('week', a.created_at), 'YYYY-MM-DD') AS week, count(*)::int AS signups,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM accounts.activity_day x WHERE x.account_id = a.id AND x.day >= a.created_at::date + 7))::int AS returned
+    FROM accounts.account a WHERE a.created_at > now() - make_interval(days => $1) GROUP BY 1 ORDER BY 1`, [n])).rows;
+  return ok({ days: n, daily, by_lang: byLang, by_kind: byKind, cohorts });
+});
+
+r.get('/v1/admin/export/clients.csv', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE', 'SUPPORT']);
+  const rows = (await pool.query(`SELECT a.id, a.username, a.first_name, a.last_name, a.lang, a.kind, a.status, a.notify_mode,
+      r.agency, r.verification, r.plan, a.created_at, a.last_seen_at,
+      (SELECT count(*) FROM accounts.activity_day x WHERE x.account_id = a.id) AS active_days
+    FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id ORDER BY a.created_at DESC LIMIT 100000`)).rows;
+  return csv('makon-clients.csv', [['id', 'ID'], ['username', 'Username'], ['first_name', 'Имя'], ['last_name', 'Фамилия'], ['lang', 'Язык'], ['kind', 'Тип'],
+    ['status', 'Статус'], ['notify_mode', 'Уведомления'], ['agency', 'Агентство'], ['verification', 'Проверка'], ['plan', 'Тариф'],
+    ['created_at', 'Регистрация'], ['last_seen_at', 'Последний вход'], ['active_days', 'Активных дней']], rows);
 });
 
 r.get('/v1/admin/audit/accounts', auditList(pool, S));

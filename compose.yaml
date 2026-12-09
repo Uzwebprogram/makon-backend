@@ -13,6 +13,7 @@ x-internal: &internal
   RADAR_URL: http://radar:3300
   OPERATIONS_URL: http://operations:3400
   TELEGRAM_BOT_URL: http://telegram-bot:3500
+  PIPELINE_URL: http://pipeline:3600
 
 services:
   postgres:

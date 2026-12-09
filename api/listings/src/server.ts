@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
 import { Fail, type Lang } from '../../lib/errors.ts';
-import { audit, auditList, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
+import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
@@ -398,6 +398,52 @@ r.get('/v1/admin/stats/listings', async c => {
   const byChannel = (await pool.query(`SELECT channel, count(*)::int AS posts, count(DISTINCT listing_id)::int AS listings FROM listings.post
     WHERE posted_at > now() - interval '30 days' GROUP BY channel ORDER BY posts DESC LIMIT 20`)).rows;
   return ok({ ...t, daily, by_district: byDistrict, by_channel: byChannel });
+});
+
+r.get('/v1/admin/analytics/listings', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE']);
+  const n = days(c.query);
+  const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day,
+      (SELECT count(*)::int FROM listings.listing WHERE first_seen_at::date = d) AS listings,
+      (SELECT count(*)::int FROM listings.post WHERE posted_at::date = d) AS posts,
+      (SELECT count(*)::int FROM listings.contact_reveal WHERE created_at::date = d) AS contacts,
+      (SELECT count(*)::int FROM listings.favorite WHERE created_at::date = d) AS favorites,
+      (SELECT count(*)::int FROM listings.report WHERE created_at::date = d) AS reports,
+      (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY price_usd))::int FROM listings.listing WHERE first_seen_at::date = d AND deal = 'rent') AS median_price
+    FROM generate_series(current_date - ($1::int - 1), current_date, interval '1 day') AS d ORDER BY d`, [n])).rows;
+  const byRooms = (await pool.query(`SELECT rooms, count(*)::int AS listings, round(percentile_cont(0.5) WITHIN GROUP (ORDER BY price_usd))::int AS median_price,
+      round(avg(area))::int AS avg_area FROM listings.listing WHERE status = 'active' GROUP BY rooms ORDER BY rooms`)).rows;
+  const byOwner = (await pool.query(`SELECT owner_kind, count(*)::int AS listings FROM listings.listing WHERE status = 'active' GROUP BY 1 ORDER BY 2 DESC`)).rows;
+  const byDistrict = (await pool.query(`SELECT d.name_ru AS district, count(l.id)::int AS listings,
+      round(percentile_cont(0.5) WITHIN GROUP (ORDER BY l.price_usd))::int AS median_price,
+      (SELECT count(*)::int FROM listings.contact_reveal r JOIN listings.listing x ON x.id = r.listing_id
+        WHERE x.district_id = d.id AND r.created_at > now() - make_interval(days => $1)) AS contacts
+    FROM listings.district d LEFT JOIN listings.listing l ON l.district_id = d.id AND l.status = 'active'
+    GROUP BY d.id ORDER BY listings DESC`, [n])).rows;
+  const top = (await pool.query(`SELECT l.id, l.rooms, l.price_usd, d.name_ru AS district, l.views,
+      (SELECT count(*)::int FROM listings.contact_reveal r WHERE r.listing_id = l.id) AS contacts,
+      (SELECT count(*)::int FROM listings.favorite f WHERE f.listing_id = l.id) AS favorites
+    FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
+    WHERE l.status = 'active' ORDER BY contacts DESC, favorites DESC, l.views DESC LIMIT 10`)).rows;
+  return ok({ days: n, daily, by_rooms: byRooms, by_owner: byOwner, by_district: byDistrict, top: top.map(x => ({ ...x, id: Number(x.id) })) });
+});
+
+r.get('/v1/admin/export/listings.csv', async c => {
+  staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE', 'MODERATOR']);
+  const n = days(c.query, 90);
+  const rows = (await pool.query(`SELECT l.id, l.status, l.rooms, l.area, l.floor, l.floors, l.price_usd, d.name_ru AS district, l.landmark, l.owner_kind,
+      l.commission_pct, l.market_price_usd, l.market_delta_pct, l.suspicious, l.views,
+      (SELECT count(*) FROM listings.post p WHERE p.listing_id = l.id) AS posts,
+      (SELECT string_agg(DISTINCT p.channel, ' ') FROM listings.post p WHERE p.listing_id = l.id) AS channels,
+      (SELECT count(*) FROM listings.contact_reveal r WHERE r.listing_id = l.id) AS contacts,
+      (SELECT count(*) FROM listings.favorite f WHERE f.listing_id = l.id) AS favorites,
+      l.first_seen_at, l.last_seen_at
+    FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
+    WHERE l.first_seen_at > now() - make_interval(days => $1) ORDER BY l.id DESC LIMIT 50000`, [n])).rows;
+  return csv(`makon-listings-${n}d.csv`, [['id', 'ID'], ['status', 'Статус'], ['rooms', 'Комнат'], ['area', 'Площадь'], ['floor', 'Этаж'], ['floors', 'Этажность'],
+    ['price_usd', 'Цена $'], ['district', 'Район'], ['landmark', 'Ориентир'], ['owner_kind', 'Кто сдаёт'], ['commission_pct', 'Комиссия %'],
+    ['market_price_usd', 'Рынок $'], ['market_delta_pct', 'От рынка %'], ['suspicious', 'Подозрительное'], ['views', 'Просмотры'], ['posts', 'Постов'],
+    ['channels', 'Каналы'], ['contacts', 'Открытий контакта'], ['favorites', 'В избранном'], ['first_seen_at', 'Появилось'], ['last_seen_at', 'Последний пост']], rows);
 });
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));

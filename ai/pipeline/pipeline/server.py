@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(posts, list) or not all(isinstance(p, dict) and {"channel", "message_id", "posted_at", "text"} <= p.keys() for p in posts):
                 return self._send(400, {"error": {"code": "VALIDATION_ERROR", "details": {"field": "posts"}}})
             return self._send(200, process_batch(posts, body.get("source_id")))
-        if self.path == "/internal/v1/extract":
+        if self.path in ("/internal/v1/extract", "/v1/admin/ai/extract"):  # the second one comes through the gateway (staff only)
             x = extract(str(body.get("text", "")), clients.districts(), body.get("channel"))
             return self._send(200, {"ok": isinstance(x, Extracted), "result": x.to_dict() if isinstance(x, Extracted) else {"skipped": x.reason}})
         return self._send(404, {"error": {"code": "NOT_FOUND"}})

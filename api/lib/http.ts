@@ -34,6 +34,22 @@ export const ok = (body: unknown, status = 200): Outcome => ({ status, body });
 export const created = (body: unknown): Outcome => ({ status: 201, body });
 export const noContent = (): Outcome => ({ status: 204 });
 
+/** A CSV download (UTF-8 with BOM so Excel opens Cyrillic correctly; ';' separator for ru locales). */
+export function csv(filename: string, columns: [string, string][], rows: Record<string, unknown>[]): Outcome {
+  const cell = (v: unknown) => {
+    const s = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : Array.isArray(v) ? v.join(', ') : String(v);
+    return /[";\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const lines = [columns.map(c => cell(c[1])).join(';'), ...rows.map(r => columns.map(c => cell(r[c[0]])).join(';'))];
+  return { status: 200, body: '\uFEFF' + lines.join('\r\n') + '\r\n', headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } };
+}
+
+/** Report period from ?days= (7..365, default 30). */
+export function days(q: URLSearchParams, def = 30): number {
+  const n = Number(q.get('days') ?? def);
+  return Number.isInteger(n) && n >= 7 && n <= 365 ? n : def;
+}
+
 type Route = { method: string; re: RegExp; keys: string[]; h: Handler };
 export class Router {
   readonly routes: Route[] = [];
@@ -182,6 +198,7 @@ export type ServeOptions = {
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string>): void {
   if (status === 204 || body === undefined) { res.writeHead(status, headers).end(); return; }
+  if (typeof body === 'string' && headers['Content-Type']) { res.writeHead(status, { 'Cache-Control': 'no-store', ...headers }).end(body); return; }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }).end(JSON.stringify(body));
 }
 
