@@ -28,7 +28,7 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/(listings|districts|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'optional' },
   { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },
-  { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts|complexes)(\/|$)/, upstream: 'listings', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts|complexes|agents)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/listings$/, upstream: 'listings', auth: 'staff' },
   // Radar
   { prefix: /^\/v1\/me\/(radar|requests|offers|sent-offers)(\/|$)/, upstream: 'radar', auth: 'client' },

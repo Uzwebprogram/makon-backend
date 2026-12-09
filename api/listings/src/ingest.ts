@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { enqueue } from '../../lib/outbox.ts';
+import { assignAgents } from './agents.ts';
 import { findComplex } from './complexes.ts';
 import { recompute } from './market.ts';
 
@@ -88,6 +89,7 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
       [a, b, 0.7, 'rooms+district+area+floor']);
   }
   await recompute(db, id);
+  if (ownerKind === 'realtor') await assignAgents(db, [id]);
   const snap = (await db.query(
     `SELECT l.id, l.deal, l.rooms, l.area, l.floor, l.price_usd, l.district_id, d.slug AS district, l.owner_kind, l.market_delta_pct, l.suspicious, l.photos[1] AS photo
      FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = $1`, [id])).rows[0];
