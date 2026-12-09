@@ -6,6 +6,7 @@ import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
 import { registerComplexes } from './complexes.ts';
+import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
@@ -78,23 +79,35 @@ const r = new Router();
 // ---- client ---------------------------------------------------------------------------------
 r.get('/v1/districts', async c => ok({ items: (await districts()).filter(d => d.active).map(d => ({ id: d.id, slug: d.slug, name: dname(d, c.lang), lat: d.lat, lng: d.lng })) }));
 
-r.get('/v1/listings', async c => {
-  const { limit, offset } = paging(c.query, 20, 50);
-  const f = feedFilter(c.query);
+/** WHERE/ORDER of the client feed for a query string; collections reuse it. */
+function feedSql(q: URLSearchParams) {
+  const f = feedFilter(q);
   const where = [`l.status = 'active'`, `l.deal = 'rent'`];
   const args: unknown[] = [];
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('$?', '$' + args.length)); };
-  if (f.rooms) add(f.rooms >= 3 && c.query.get('rooms_plus') !== '0' ? 'l.rooms >= $?' : 'l.rooms = $?', f.rooms);
+  if (f.rooms) add(f.rooms >= 3 && q.get('rooms_plus') !== '0' ? 'l.rooms >= $?' : 'l.rooms = $?', f.rooms);
   if (f.roomsList?.length) add('l.rooms = ANY($?::smallint[])', f.roomsList);
   if (f.districtIds?.length) add('l.district_id = ANY($?::smallint[])', f.districtIds);
   if (f.district) add('l.district_id = (SELECT id FROM listings.district WHERE slug = $?)', f.district);
   if (f.priceMin !== undefined) add('l.price_usd >= $?', f.priceMin);
   if (f.priceMax !== undefined) add('l.price_usd <= $?', f.priceMax);
   if (f.ownersOnly) where.push(`l.owner_kind IN ('verified', 'owner')`);
+  const complex = qInt(q, 'complex', 1, 1_000_000);
+  if (complex) add('l.complex_id = $?', complex);
   if (f.pick === 'week') { add('l.market_delta_pct <= $?', GOOD_PCT); where.push(`l.owner_kind <> 'realtor'`, `l.suspicious = false`, `l.first_seen_at > now() - interval '14 days'`); }
   const order = { new: 'l.first_seen_at DESC, l.id DESC', price_asc: 'l.price_usd ASC, l.id DESC', price_desc: 'l.price_usd DESC, l.id DESC', market: 'l.market_delta_pct ASC NULLS LAST, l.id DESC' }[f.pick === 'week' ? 'market' : f.sort];
+  return { where: where.join(' AND '), args, order };
+}
+export async function countFeed(query: string): Promise<number> {
+  const { where, args } = feedSql(new URLSearchParams(query));
+  return Number((await pool.query(`SELECT count(*) FROM listings.listing l WHERE ${where}`, args)).rows[0].count);
+}
+
+r.get('/v1/listings', async c => {
+  const { limit, offset } = paging(c.query, 20, 50);
+  const { where, args, order } = feedSql(c.query);
   args.push(limit + 1, offset);
-  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT $${args.length - 1} OFFSET $${args.length}`, args)).rows;
+  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE ${where} ORDER BY ${order} LIMIT $${args.length - 1} OFFSET $${args.length}`, args)).rows;
   const fav = await favSet(c.who.accountId, rows.map(x => Number(x.id)));
   const items = await Promise.all(rows.slice(0, limit).map(x => card(x, c.lang, fav)));
   return ok({ ...page(rows, limit, offset), items });
@@ -448,6 +461,7 @@ r.get('/v1/admin/export/listings.csv', async c => {
 });
 
 registerComplexes(r, pool);
+registerCollections(r, pool, countFeed);
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 

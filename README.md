@@ -63,6 +63,7 @@ docker compose up --build
 | `PORT` | `8080` |
 | `TELEGRAM_BOT_TOKEN` | токен бота |
 | `MINI_APP_URL` | адрес mini-app на Vercel, например `https://makon-mini-app.vercel.app` |
+| `TELEGRAM_APP_LINK` | ссылка на mini-app в Telegram, например `https://t.me/makon_bot/app`; из неё строятся ссылки с метками (Маркетинг) и приглашения друзей |
 | `CORS_ORIGINS` | адреса mini-app и админки через запятую (по умолчанию `makon-mini-app` и `makon-arm` на vercel.app) |
 | `SEED_DEMO` | `false` по умолчанию; `true` только для локальных проб (демо-объявления). Объявления собирает коллектор из каналов раздела «Источники» (публичные страницы t.me/s) |
 

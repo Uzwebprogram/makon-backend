@@ -7,6 +7,8 @@ import { loadKey, signClientToken } from '../../lib/token.ts';
 import { bool, oneOf, only, qOne, qStr, reqStr, str, strList, uuidParam } from '../../lib/valid.ts';
 import { GRANTABLE, KeycloakAdmin, type StaffRole } from './keycloak.ts';
 import { verifyInitData, type TelegramUser } from './telegram.ts';
+import { attribute, registerGrowth, startCampaignWorker } from './growth.ts';
+import { registerMoney, startExpiryWorker } from './money.ts';
 
 /**
  * Accounts: Telegram sign-in for the mini-app (clients, owners, realtors), profiles, realtor
@@ -19,6 +21,10 @@ const devLogin = optional('TELEGRAM_DEV_LOGIN') === 'on' && process.env.NODE_ENV
 const privateKey = loadKey(required('CLIENT_TOKEN_PRIVATE_KEY'), 'private');
 const tokenTtl = integer('CLIENT_TOKEN_TTL_SECONDS', 3600, 60, 86400);
 const initMaxAge = integer('INIT_DATA_MAX_AGE_SECONDS', 86400, 60, 7 * 86400);
+const internalToken = required('INTERNAL_TOKEN');
+const botUrl = url('TELEGRAM_BOT_URL', '');
+// https://t.me/<bot>/<app>: referral and tracking links are built on it
+const appLink = optional('TELEGRAM_APP_LINK').replace(/\/$/, '');
 const kc = new KeycloakAdmin({
   url: url('KEYCLOAK_URL', ''), realm: optional('KEYCLOAK_REALM', 'makon-staff'),
   clientId: optional('KEYCLOAK_ADMIN_CLIENT_ID', 'makon-staff-admin'), clientSecret: optional('KEYCLOAK_ADMIN_CLIENT_SECRET'),
@@ -37,17 +43,18 @@ function me(a: Record<string, any>) {
   };
 }
 
-async function upsertTelegramUser(u: TelegramUser) {
+async function upsertTelegramUser(u: TelegramUser, startParam?: string) {
   const lang = ['uz', 'ru', 'en'].includes(u.language_code ?? '') ? u.language_code : 'ru';
   const row = (await pool.query(
     `INSERT INTO accounts.account (id, telegram_id, first_name, last_name, username, photo_url, lang, allows_write_to_pm)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (telegram_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name,
        username = excluded.username, photo_url = excluded.photo_url, allows_write_to_pm = excluded.allows_write_to_pm, last_seen_at = now()
-     RETURNING id`,
+     RETURNING id, (xmax = 0) AS inserted`,
     [uuidv7(), u.id, (u.first_name ?? '').slice(0, 64), (u.last_name ?? '').slice(0, 64), u.username?.slice(0, 64) ?? null,
       u.photo_url?.slice(0, 500) ?? null, lang, Boolean(u.allows_write_to_pm)])).rows[0];
   await pool.query(`INSERT INTO accounts.activity_day (account_id) VALUES ($1) ON CONFLICT DO NOTHING`, [row.id]);
+  if (row.inserted) await attribute(pool, row.id, startParam).catch(() => {});
   return loadAccount(row.id);
 }
 
@@ -66,15 +73,19 @@ r.post('/v1/auth/telegram', async c => {
   const body = await c.json();
   only(body, ['init_data', 'dev_user']);
   let user: TelegramUser | null = null;
+  let startParam: string | undefined;
   if (typeof body.init_data === 'string' && body.init_data) {
-    user = verifyInitData(body.init_data, botToken, initMaxAge)?.user ?? null;
+    const v = verifyInitData(body.init_data, botToken, initMaxAge);
+    user = v?.user ?? null;
+    startParam = v?.startParam;
   } else if (devLogin && body.dev_user && typeof body.dev_user === 'object') {
     // Local development outside Telegram only (TELEGRAM_DEV_LOGIN=on, never in production).
     const d = body.dev_user as Record<string, unknown>;
     if (Number.isSafeInteger(d.id) && typeof d.first_name === 'string') user = d as unknown as TelegramUser;
+    if (typeof d.start_param === 'string') startParam = d.start_param;
   }
   if (!user) throw new Fail('TELEGRAM_INIT_DATA_INVALID');
-  const a = await upsertTelegramUser(user);
+  const a = await upsertTelegramUser(user, startParam);
   if (a.status === 'blocked') throw new Fail('ACCOUNT_BLOCKED');
   const token = signClientToken(privateKey, { sub: a.id, kind: a.verification === 'verified' ? 'realtor' : a.kind, tg: Number(a.telegram_id) }, tokenTtl);
   return ok({ access_token: token, token_type: 'Bearer', expires_in: tokenTtl, account: me(a) });
@@ -162,7 +173,7 @@ r.post('/v1/admin/realtors/:id/verify', async c => {
   only(b, ['decision', 'note', 'plan']);
   const decision = oneOf(b, 'decision', ['verified', 'rejected'] as const)!;
   const note = str(b, 'note', { max: 500, optional: true });
-  const plan = oneOf(b, 'plan', ['free', 'paid'] as const, true);
+  const plan = str(b, 'plan', { max: 30, optional: true, pattern: /^[a-z0-9_]+$/ });
   return tx(pool, async db => {
     const u = await db.query(
       `UPDATE accounts.realtor_profile SET verification = $2, note = $3, plan = coalesce($4, plan), decided_by = $5, decided_at = now() WHERE account_id = $1 RETURNING account_id`,
@@ -263,10 +274,15 @@ r.get('/internal/v1/accounts/:id', async (c: Ctx) => {
 r.post('/internal/v1/accounts/lookup', async c => {
   const b = await c.json();
   const ids = strList(b, 'ids', { maxItems: 200 })!;
-  const rows = (await pool.query(`SELECT a.id, a.first_name, a.last_name, a.username, a.kind, a.rating, r.agency, r.verification, r.plan, r.phone
-    FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id WHERE a.id = ANY($1::uuid[])`, [ids])).rows;
+  const rows = (await pool.query(`SELECT a.id, a.first_name, a.last_name, a.username, a.kind, a.rating, r.agency, r.verification, r.plan, r.phone, p.offers_per_day
+    FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id LEFT JOIN accounts.plan p ON p.code = r.plan WHERE a.id = ANY($1::uuid[])`, [ids])).rows;
   return ok({ items: rows });
 });
 
-const server = serve({ port: integer('PORT', 3100, 1, 65535), router: r, internalToken: required('INTERNAL_TOKEN'), ready: () => pool.query('SELECT 1') });
-onShutdown(server, () => pool.end());
+registerGrowth(r, pool, { botUrl, internalToken, appLink });
+registerMoney(r, pool);
+
+const server = serve({ port: integer('PORT', 3100, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
+const stopCampaigns = startCampaignWorker(pool, botUrl, internalToken);
+const stopExpiry = startExpiryWorker(pool);
+onShutdown(server, async () => { stopCampaigns(); stopExpiry(); await pool.end(); });

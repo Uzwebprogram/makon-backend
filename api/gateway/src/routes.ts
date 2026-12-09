@@ -13,7 +13,10 @@ export const ROUTES: Route[] = [
   // Accounts
   { prefix: /^\/v1\/auth\/telegram$/, upstream: 'accounts', auth: 'none' },
   { prefix: /^\/v1\/me$/, upstream: 'accounts', auth: 'client' },
-  { prefix: /^\/v1\/me\/realtor-application$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/me\/(realtor-application|referral|promo|experiments|events)$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/plans$/, upstream: 'accounts', auth: 'client' },
+  { prefix: /^\/v1\/admin\/(marketing|campaigns|promo|experiments|money|plans|subscriptions|payments)(\/|$)/, upstream: 'accounts', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/export\/payments\.csv$/, upstream: 'accounts', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(clients|realtors|staff)(\/|$)/, upstream: 'accounts', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/accounts$/, upstream: 'accounts', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(analytics\/accounts|export\/clients\.csv)$/, upstream: 'accounts', auth: 'staff' },
@@ -22,7 +25,8 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/admin\/(analytics\/pipeline|export\/pipeline-runs\.csv)$/, upstream: 'operations', auth: 'staff' },
   { prefix: /^\/v1\/admin\/ai\/extract$/, upstream: 'pipeline', auth: 'staff' },
   // Listings
-  { prefix: /^\/v1\/(listings|districts|search)(\/|$)/, upstream: 'listings', auth: 'optional' },
+  { prefix: /^\/v1\/(listings|districts|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'optional' },
+  { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },
   { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts|complexes)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/listings$/, upstream: 'listings', auth: 'staff' },

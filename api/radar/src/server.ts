@@ -222,9 +222,12 @@ r.post('/v1/requests/:id/offers', async c => {
   const message = str(b, 'message', { max: 500, optional: true });
   if (!listingId && !message) throw new Fail('VALIDATION_ERROR', { field: 'listing_id', reason: 'required' });
   let kind: FromKind = 'owner';
+  let limit: number = QUOTA.owner;
   if (c.who.accountKind === 'realtor') {
     const me = (await lookupAccounts([who])).get(who);
-    kind = me?.plan === 'paid' ? 'realtor_paid' : 'realtor_free';
+    kind = me?.plan && me.plan !== 'free' ? 'realtor_paid' : 'realtor_free';
+    // the tariff's own limit (Деньги → Тарифы) wins over the env default
+    limit = typeof me?.offers_per_day === 'number' ? me.offers_per_day : QUOTA[kind];
   }
   let snapshot: unknown = null;
   if (listingId) {
@@ -237,7 +240,7 @@ r.post('/v1/requests/:id/offers', async c => {
     if (!req || req.status !== 'active' || req.account_id === who) throw new Fail('NOT_FOUND');
     if (kind !== 'owner' && req.owners_only) throw new Fail('FORBIDDEN', { reason: 'owners_only' });
     const used = Number((await db.query(`SELECT count(*) FROM radar.offer WHERE request_id = $1 AND from_kind = $2 AND created_at::date = current_date`, [id, kind])).rows[0].count);
-    if (used >= QUOTA[kind]) throw new Fail('OFFER_QUOTA_EXCEEDED', { kind, limit: QUOTA[kind] });
+    if (used >= limit) throw new Fail('OFFER_QUOTA_EXCEEDED', { kind, limit });
     const offerId = uuidv7();
     await db.query(`INSERT INTO radar.offer (id, request_id, from_account_id, from_kind, listing_id, listing_snapshot, message) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [offerId, id, who, kind, listingId ?? null, snapshot, message ?? null]);

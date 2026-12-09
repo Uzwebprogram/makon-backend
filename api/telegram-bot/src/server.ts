@@ -27,7 +27,7 @@ async function tg(method: string, body: Record<string, unknown>): Promise<unknow
   }).catch(() => null);
   if (!res) throw new Fail('SERVICE_UNAVAILABLE', { upstream: 'telegram' });
   const j = await res.json().catch(() => ({})) as { ok?: boolean; description?: string; parameters?: { retry_after?: number } };
-  if (res.status === 403) return null; // the user blocked the bot: nothing to retry
+  if (res.status === 403) return 'blocked'; // the user blocked the bot: nothing to retry
   if (!j.ok) throw new Fail(res.status === 429 ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE', { upstream: 'telegram', description: j.description }, j.parameters?.retry_after);
   return j;
 }
@@ -74,6 +74,22 @@ r.post('/internal/v1/send', async c => {
     for (const [k, t] of [...sent]) if (t < cutoff) sent.delete(k);
   }
   return ok({ sent: true, mode: token ? 'telegram' : 'log' });
+});
+
+// Broadcasts (Рост → Рассылки): plain text and an optional button that opens a mini-app screen.
+r.post('/internal/v1/broadcast', async c => {
+  const b = await c.json();
+  const chatId = int(b, 'telegram_id', { min: 1 })!;
+  const text = reqStr(b, 'text', { max: 4000 });
+  const label = typeof b.button_text === 'string' && b.button_text ? b.button_text.slice(0, 40) : null;
+  const path = typeof b.path === 'string' && /^[a-z0-9/_-]*$/.test(b.path) ? b.path : '';
+  const campaign = typeof b.campaign === 'string' && /^[0-9a-f-]{36}$/.test(b.campaign) ? b.campaign : null;
+  const url = `${miniAppUrl}/${campaign ? '?cmp=' + campaign : ''}${path ? '#/' + path : ''}`;
+  const res = await tg('sendMessage', {
+    chat_id: chatId, text, disable_web_page_preview: true,
+    ...(label ? { reply_markup: { inline_keyboard: [[{ text: label, web_app: { url } }]] } } : {}),
+  });
+  return ok({ status: res === 'blocked' ? 'blocked' : 'sent', mode: token ? 'telegram' : 'log' });
 });
 
 const server = serve({ port: integer('PORT', 3500, 1, 65535), router: r, internalToken });
