@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "description": "Makon product API services (one process per service, shared lib).",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "gateway": "node gateway/src/server.ts",
     "accounts": "node accounts/src/server.ts",
@@ -16,7 +18,8 @@
   },
   "dependencies": {
     "pg": "8.23.1",
-    "redis": "5.8.3"
+    "redis": "5.8.3",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

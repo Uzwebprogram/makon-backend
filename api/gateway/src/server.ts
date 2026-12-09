@@ -6,6 +6,7 @@ import { uuidv7 } from '../../lib/ids.ts';
 import { log } from '../../lib/log.ts';
 import { InvalidToken as InvalidClientToken, loadKey, verifyClientToken } from '../../lib/token.ts';
 import { InvalidToken, Jwks, verifyStaffToken } from './jwks.ts';
+import { pruneImageCache, serveImage } from './img.ts';
 import { findRoute, type Auth, type Route, type Upstream } from './routes.ts';
 
 /**
@@ -32,6 +33,8 @@ const config = {
   trustProxyHops: integer('TRUST_PROXY_HOPS', 0, 0, 10),
   corsOrigins: optional('CORS_ORIGINS').split(',').map(s => s.trim()).filter(Boolean),
   timeoutMs: integer('UPSTREAM_TIMEOUT_MS', 10000, 100, 120000),
+  // A feed page shows dozens of photos, so images get their own, larger per-IP budget.
+  imgPerIp: integer('RATE_LIMIT_IMG_PER_MINUTE', 1500, 1, 1_000_000),
 };
 const jwks = new Jwks(config.keycloak.certs);
 const STAFF_ROLES = new Set(['ADMIN', 'MODERATOR', 'ANALYST', 'MARKETER', 'SUPPORT', 'FINANCE']);
@@ -189,6 +192,11 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId }).end(JSON.stringify(await monitor()));
       return;
     }
+    if (path === '/v1/img' && (req.method === 'GET' || req.method === 'HEAD')) {
+      await limit('img:' + clientIp(req), config.imgPerIp);
+      await serveImage(req, res);
+      return;
+    }
     const route = findRoute(path);
     if (!route) throw new Fail('NOT_FOUND');
     await limit('ip:' + clientIp(req), config.perIp);
@@ -202,6 +210,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(config.port, () => log('info', 'gateway listening', { port: config.port }));
+void pruneImageCache();
+setInterval(() => void pruneImageCache(), 3600_000).unref();
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => server.close(() => { void redis?.quit().catch(() => {}); process.exit(0); }));
 }
