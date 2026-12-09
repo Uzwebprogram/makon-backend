@@ -7,6 +7,7 @@ import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { registerComplexes } from './complexes.ts';
+import { getSettings, queueCandidate, registerSelection } from './selection.ts';
 import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
@@ -219,7 +220,7 @@ r.get('/v1/admin/listings', async c => {
   const rooms = qInt(c.query, 'rooms', 0, 10);
   if (rooms !== undefined) add('l.rooms = $?', rooms);
   if (c.query.get('suspicious') === '1') where.push('l.suspicious');
-  const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee'] as const);
+  const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee', 'johny'] as const);
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
@@ -480,12 +481,13 @@ r.get('/v1/admin/export/listings.csv', async c => {
 
 registerComplexes(r, pool);
 registerAgents(r, pool);
+registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
 // ---- internal -------------------------------------------------------------------------------
-const SOURCES = ['telegram', 'olx', 'joymee'] as const;
+const SOURCES = ['telegram', 'olx', 'joymee', 'johny'] as const;
 r.post('/internal/v1/ingest', async c => {
   const b = await c.json();
   const x: IngestInput = {
@@ -517,6 +519,9 @@ r.post('/internal/v1/ingest', async c => {
     ? reqStr(b, 'channel', { max: 64, pattern: /^@?[A-Za-z0-9_]{3,64}$/ }).replace(/^@?/, '@')
     : reqStr(b, 'channel', { max: 64, pattern: /^[a-z0-9.-]+\.[a-z]{2,}$/ });
   if (Number.isNaN(Date.parse(x.posted_at))) throw new Fail('VALIDATION_ERROR', { field: 'posted_at' });
+  const views = int(b, 'views', { min: 0, max: 100_000_000, optional: true }) ?? null;
+  // Site ads wait for the selection pass (only the best reach the catalogue); Telegram posts go straight in.
+  if (x.source !== 'telegram' && (await getSettings(pool)).enabled) return ok(await tx(pool, db => queueCandidate(db, x, views)));
   return ok(await tx(pool, db => ingest(db, x)));
 });
 r.get('/internal/v1/districts', async () => ok({ items: await districts() }));

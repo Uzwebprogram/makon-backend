@@ -1,0 +1,205 @@
+{
+ "error": false,
+ "data": {
+  "current_page": 1,
+  "last_page": 111,
+  "total": 1109,
+  "data": [
+   {
+    "id": 6701,
+    "name": "1 xonali kvartira ijaraga beriladi, Yashnobod",
+    "slug": "1-xonali-kvartira-ijaraga-beriladi-yashnobod-id6701",
+    "description": "🏢 1 xonali, 1 qavatli binoning 1-qavati\n📐 Maydoni: 35 m²\n🛋️ Mebelli\n📞 Aloqa: +998955055514",
+    "price": 350,
+    "is_negotiable": 0,
+    "currency_iso": "USD",
+    "latitude": 41.28611,
+    "longitude": 69.32361,
+    "address": "Yashnobod",
+    "city": "Yashnobod",
+    "state": "Toshkent shahri",
+    "clicks": 7,
+    "created_at": "2026-12-09T10:47:42.000000Z",
+    "status": "approved",
+    "image": "https://top-admin.johny.uz/storage/item_images/a.jpg",
+    "gallery_images": [
+     {
+      "image": "https://top-admin.johny.uz/storage/item_images/b.jpg"
+     },
+     {
+      "image": "https://top-admin.johny.uz/storage/item_images/a.jpg"
+     }
+    ],
+    "custom_fields": [
+     {
+      "id": 0,
+      "attribute_key": "area_sqm",
+      "value": [
+       35
+      ]
+     },
+     {
+      "id": 1,
+      "attribute_key": "availability",
+      "value": [
+       "For rent"
+      ]
+     },
+     {
+      "id": 2,
+      "attribute_key": "floor",
+      "value": [
+       1
+      ]
+     },
+     {
+      "id": 3,
+      "attribute_key": "floors_total",
+      "value": [
+       1
+      ]
+     },
+     {
+      "id": 4,
+      "attribute_key": "listed_by",
+      "value": [
+       "Real estate agent / agency"
+      ]
+     },
+     {
+      "id": 5,
+      "attribute_key": "rooms",
+      "value": [
+       "1"
+      ]
+     }
+    ]
+   },
+   {
+    "id": 6699,
+    "name": "2 xonali kvartira ijaraga beriladi, Olmazor",
+    "slug": "2-xonali-kvartira-ijaraga-beriladi-olmazor-id6699",
+    "description": "📐 Maydoni: 68 m²\n🪜 Qavat: 1/1\n📞 Tafsilotlar: +998955055527",
+    "price": 6050980,
+    "is_negotiable": 0,
+    "currency_iso": "UZS",
+    "latitude": 41.36389,
+    "longitude": 69.22806,
+    "address": "Olmazor",
+    "city": "Olmazor",
+    "state": "Toshkent shahri",
+    "clicks": 0,
+    "created_at": "2026-12-09T10:41:54.000000Z",
+    "status": "approved",
+    "image": "https://top-admin.johny.uz/storage/item_images/c.jpg",
+    "gallery_images": [],
+    "custom_fields": [
+     {
+      "id": 0,
+      "attribute_key": "area_sqm",
+      "value": [
+       68
+      ]
+     },
+     {
+      "id": 1,
+      "attribute_key": "availability",
+      "value": [
+       "For rent"
+      ]
+     },
+     {
+      "id": 2,
+      "attribute_key": "floor",
+      "value": [
+       1
+      ]
+     },
+     {
+      "id": 3,
+      "attribute_key": "floors_total",
+      "value": [
+       1
+      ]
+     },
+     {
+      "id": 4,
+      "attribute_key": "listed_by",
+      "value": [
+       "Property owner"
+      ]
+     },
+     {
+      "id": 5,
+      "attribute_key": "rooms",
+      "value": [
+       "6+"
+      ]
+     }
+    ]
+   },
+   {
+    "id": 6600,
+    "name": "3 xonali kvartira sotiladi",
+    "slug": "x-id6600",
+    "description": "",
+    "price": 90000,
+    "currency_iso": "USD",
+    "city": "Chilonzor",
+    "state": "Toshkent shahri",
+    "clicks": 3,
+    "created_at": "2026-12-09T09:00:00.000000Z",
+    "status": "approved",
+    "image": null,
+    "gallery_images": [],
+    "custom_fields": [
+     {
+      "id": 0,
+      "attribute_key": "availability",
+      "value": [
+       "For sale"
+      ]
+     },
+     {
+      "id": 1,
+      "attribute_key": "rooms",
+      "value": [
+       "3"
+      ]
+     }
+    ]
+   },
+   {
+    "id": 6500,
+    "name": "2 xonali, Chirchiq",
+    "slug": "y-id6500",
+    "description": "",
+    "price": 300,
+    "currency_iso": "USD",
+    "city": "Chirchiq",
+    "state": "Toshkent viloyati",
+    "clicks": 1,
+    "created_at": "2026-12-09T08:00:00.000000Z",
+    "status": "approved",
+    "image": null,
+    "gallery_images": [],
+    "custom_fields": [
+     {
+      "id": 0,
+      "attribute_key": "availability",
+      "value": [
+       "For rent"
+      ]
+     },
+     {
+      "id": 1,
+      "attribute_key": "rooms",
+      "value": [
+       "2"
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}
