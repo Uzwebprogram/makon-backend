@@ -64,7 +64,7 @@ docker compose up --build
 | `TELEGRAM_BOT_TOKEN` | токен бота |
 | `MINI_APP_URL` | адрес mini-app на Vercel, например `https://makon-mini-app.vercel.app` |
 | `CORS_ORIGINS` | адреса mini-app и админки через запятую (по умолчанию `makon-mini-app` и `makon-arm` на vercel.app) |
-| `SEED_DEMO` | `true` (по умолчанию): демо-объявления при первом запуске |
+| `SEED_DEMO` | `false` по умолчанию; `true` только для локальных проб (демо-объявления). Объявления собирает коллектор из каналов раздела «Источники» (публичные страницы t.me/s) |
 
 Webhook бота ставится сам на `https://$RAILWAY_PUBLIC_DOMAIN/v1/telegram/webhook`. Внутренний токен и ключи клиентских токенов генерируются при первом запуске и хранятся в `/data`.
 

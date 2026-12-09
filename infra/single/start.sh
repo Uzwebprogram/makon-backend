@@ -55,12 +55,18 @@ export PGHOST=127.0.0.1 PGPORT=5432
 export ACCOUNTS_URL=http://127.0.0.1:3100 LISTINGS_URL=http://127.0.0.1:3200 RADAR_URL=http://127.0.0.1:3300
 export OPERATIONS_URL=http://127.0.0.1:3400 TELEGRAM_BOT_URL=http://127.0.0.1:3500
 
-# ---- migrations and demo data (demo data only on the first start) ----
+# ---- migrations (demo data only when SEED_DEMO=true, for local trials) ----
 for svc in accounts listings radar operations; do
   up=${svc^^}; o="${up}_OWNER_PASSWORD"
   PGDATABASE=$svc PGUSER=${svc}_owner PGPASSWORD=${!o} APP_ROLE=${svc}_app node $svc/src/migrate.ts
 done
-if [ "${SEED_DEMO:-true}" = true ] && [ ! -f "$DATA/.seeded" ]; then
+if [ -f "$DATA/.seeded" ] && [ ! -f "$DATA/.demo-purged" ] && [ "${SEED_DEMO:-false}" != true ]; then
+  # installs started before real collection: drop the demo catalogue once
+  PGDATABASE=listings PGUSER=listings_owner PGPASSWORD=$LISTINGS_OWNER_PASSWORD node listings/src/purge-demo.ts
+  PGDATABASE=operations PGUSER=operations_owner PGPASSWORD=$OPERATIONS_OWNER_PASSWORD node operations/src/purge-demo.ts
+  touch "$DATA/.demo-purged"
+fi
+if [ "${SEED_DEMO:-false}" = true ] && [ ! -f "$DATA/.seeded" ]; then
   PGDATABASE=listings PGUSER=listings_owner PGPASSWORD=$LISTINGS_OWNER_PASSWORD node listings/src/seed.ts
   PGDATABASE=operations PGUSER=operations_owner PGPASSWORD=$OPERATIONS_OWNER_PASSWORD node operations/src/seed.ts
   touch "$DATA/.seeded"
@@ -76,6 +82,9 @@ run radar PORT=3300 PGDATABASE=radar PGUSER=radar_app PGPASSWORD=$RADAR_APP_PASS
 run operations PORT=3400 PGDATABASE=operations PGUSER=operations_app PGPASSWORD=$OPERATIONS_APP_PASSWORD
 run telegram-bot PORT=3500 MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.vercel.app} \
   TELEGRAM_WEBHOOK_URL=${TELEGRAM_WEBHOOK_URL:-${PUBLIC:+$PUBLIC/v1/telegram/webhook}}
+# pipeline (rule-based extraction) and the Telegram channel collector (public t.me/s pages)
+(cd /app/py && exec env PORT=3600 python3 -m pipeline.server) &
+(cd /app/py && exec python3 -m pipeline.collector) &
 sleep 2
 run gateway PORT=${PORT:-8080} KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:9} TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1} \
   CORS_ORIGINS=${CORS_ORIGINS:-https://makon-mini-app.vercel.app,https://makon-arm.vercel.app}
