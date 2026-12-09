@@ -1,29 +1,27 @@
 """top.johny.uz: flat rentals in Tashkent city (third listing source).
 
-The site loads its data from the public API https://top-admin.johny.uz/api. One list call gives everything
-needed (rooms, area, floor, deal type, who posted, district, approximate point, photos, views as `clicks`),
-so no ad is opened separately. Filters: category 624 (квартиры), region 208 (город Ташкент), custom field
-877 = "For rent". Newest first, 10 ads per page. The phone is taken from the description: the contact call
-needs a signed-in user and is not used. robots.txt allows the listing pages.
+Only what the site's robots.txt allows is read. Its JSON API host (top-admin.johny.uz) forbids everything
+except images, and the filtered listing URLs (`?877=For+rent`) are forbidden too. Allowed: the public
+sitemap (https://top.johny.uz/sitemap.xml, every ad with its last change time) and the public ad pages.
+
+So a run reads the sitemap once, keeps the flat-rental ads (slug "...kvartira...ijaraga..."), newest change
+first, and opens each new or changed ad page. The page is server-rendered by Next.js and carries the full
+ad object (rooms, area, floor, deal type, district, approximate point, photos, views as `clicks`) in its
+flight data; that object is read as JSON. The phone is taken from the description, as before.
 """
 from __future__ import annotations
 
-from urllib.parse import urlencode
+import json
+import re
 
 from . import olx
 from .common import Found, check, clean_html, district_id, landmark_from_text, phone_from_text, to_float, to_int, usd
 
 SITE = "johny"
 HOST = "top.johny.uz"
-API = "https://top-admin.johny.uz/api/get-item"
-HEADERS = {"Referer": "https://top.johny.uz/", "Origin": "https://top.johny.uz"}
+SITEMAP = "https://top.johny.uz/sitemap.xml"
+PAGE_SIZE = 10
 OWNER = {"Property owner": "owner", "Owner's representative": "owner", "Real estate agent / agency": "realtor", "Property developer": "realtor"}
-
-
-def page_url(cfg: dict, page: int) -> str:
-    q = {"category_id": cfg.get("category_id", 624), "region_id": cfg.get("region_id", 208),
-         f"custom_fields[{cfg.get('deal_field', 877)}]": cfg.get("deal_value", "For rent"), "page": page + 1}
-    return API + "?" + urlencode(q)
 
 
 def ad_url(slug: str | None, ad_id) -> str:
@@ -82,15 +80,58 @@ def to_found(ad: dict, districts: list[dict], rate: float | None = None, deal: s
     return f
 
 
+RENT_SLUG = re.compile(r"kvartira.*ijara|ijara.*kvartira")
+_URL = re.compile(r"<url>\s*<loc>(https://top\.johny\.uz/ad-details/([^<?]+))</loc>(.*?)</url>", re.S)
+_LASTMOD = re.compile(r"<lastmod>([^<]+)</lastmod>")
+_FLIGHT = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
+
+
+def sitemap_ads(xml: str, deal: str = "rent") -> list[tuple[str, str, str]]:
+    """(ad id, url, lastmod) of flat ads for the deal, newest change first, each ad once."""
+    out: dict[str, tuple[str, str, str]] = {}
+    for url, slug, rest in _URL.findall(xml):
+        m = re.search(r"-id(\d+)$", slug)
+        if not m or (deal == "rent" and not RENT_SLUG.search(slug)):
+            continue
+        mod = _LASTMOD.search(rest)
+        out[m.group(1)] = (m.group(1), url, mod.group(1) if mod else "")
+    return sorted(out.values(), key=lambda x: x[2], reverse=True)
+
+
+def ad_from_html(html: str, ad_id: str) -> dict | None:
+    """The ad object from the page's Next.js flight data (the same shape the site's own API returns)."""
+    flight = "".join(json.loads(f'"{m}"') for m in _FLIGHT.findall(html))
+    m = re.search(r'\{"id":\s*%s\s*,' % re.escape(ad_id), flight)
+    if not m:
+        return None
+    i = m.start()
+    try:
+        ad, _ = json.JSONDecoder().raw_decode(flight, i)
+    except ValueError:
+        return None
+    ad.pop("user", None)  # the poster's personal data is not needed
+    return ad
+
+
 def fetch_page(fetcher, cfg: dict, page: int, districts: list[dict], state: dict) -> list[Found] | None:
-    data = fetcher.get_json(page_url(cfg, page), headers=HEADERS)
-    ads = ((data.get("data") or {}).get("data")) or []
-    return [to_found(a, districts, state.get("uzs_per_usd"), cfg.get("deal", "rent")) for a in ads] or None
+    """Page N of the sitemap's flat-rental ads (PAGE_SIZE each); the sitemap is read once per run."""
+    cache = getattr(fetcher, "_johny_ads", None)
+    if cache is None:
+        cache = sitemap_ads(fetcher.get_text(SITEMAP), cfg.get("deal", "rent"))
+        fetcher._johny_ads = cache
+    chunk = cache[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    return [Found(external_id=i, url=u, title=u.rsplit("/", 1)[-1], posted_at=mod) for i, u, mod in chunk] or None
 
 
 def needs_detail(f: Found) -> bool:
-    return False
+    return True
 
 
 def fetch_detail(fetcher, f: Found, cfg: dict, districts: list[dict], state: dict) -> Found:
+    ad = ad_from_html(fetcher.get_text(f.url), f.external_id)
+    if ad is None:
+        f.skip = "нет данных объявления на странице"
+        return f
+    g = to_found(ad, districts, state.get("uzs_per_usd"), cfg.get("deal", "rent"))
+    f.title, f.raw, f.payload, f.skip, f.promoted = g.title, g.raw, g.payload, g.skip, g.promoted
     return f
