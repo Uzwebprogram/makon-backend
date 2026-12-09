@@ -30,7 +30,7 @@ async function districts() {
 }
 const dname = (d: Record<string, any> | undefined, lang: Lang) => d ? d['name_' + lang] : null;
 
-const CARD_COLS = `l.id, l.status, l.deal, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.district_id, l.landmark, l.owner_kind, l.commission_pct,
+const CARD_COLS = `l.id, l.status, l.deal, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.district_id, l.landmark, l.owner_kind, l.commission_pct, l.lat, l.lng,
   l.photos, l.market_price_usd, l.market_delta_pct, l.market_sample, l.suspicious, l.first_seen_at, l.last_seen_at,
   (SELECT count(DISTINCT p.channel) FROM listings.post p WHERE p.listing_id = l.id)::int AS channels`;
 
@@ -41,6 +41,9 @@ async function card(row: Record<string, any>, lang: Lang, fav: Set<number>) {
     id: Number(row.id), status: row.status, deal: row.deal, rooms: row.rooms, area: row.area === null ? null : Number(row.area),
     floor: row.floor, floors: row.floors, price_usd: row.price_usd,
     district: d ? { id: d.id, slug: d.slug, name: dname(d, lang) } : null, landmark: row.landmark,
+    // Exact point when the pipeline geocoded one, else the district centre (posts rarely carry an address).
+    geo: row.lat != null && row.lng != null ? { lat: Number(row.lat), lng: Number(row.lng), exact: true }
+      : d?.lat != null && d?.lng != null ? { lat: Number(d.lat), lng: Number(d.lng), exact: false } : null,
     owner_kind: row.owner_kind, commission_pct: row.commission_pct,
     commission_usd: row.owner_kind === 'realtor' ? Math.round(row.price_usd * (row.commission_pct ?? 50) / 100) : 0,
     photo: row.photos?.[0] ?? null, photos: row.photos ?? [],
