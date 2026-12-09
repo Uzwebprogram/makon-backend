@@ -13,6 +13,7 @@ export ADMIN_REDIRECT_URI="${ADMIN_REDIRECT_URI:-https://makon-arm.vercel.app/*}
 : "${KEYCLOAK_ADMIN_CLIENT_SECRET:?set KEYCLOAK_ADMIN_CLIENT_SECRET}"
 : "${ADMIN_EMAIL:?set ADMIN_EMAIL}"
 : "${ADMIN_INITIAL_PASSWORD:?set ADMIN_INITIAL_PASSWORD}"
-export JAVA_OPTS_KC_HEAP="${JAVA_OPTS_KC_HEAP:--XX:MaxRAMPercentage=70 -XX:InitialRAMPercentage=30}"
+# small heap: fits a 512 MB Railway container (the default %-based heap gets OOM-killed)
+export JAVA_OPTS_KC_HEAP="${JAVA_OPTS_KC_HEAP:--Xms64m -Xmx256m -XX:ReservedCodeCacheSize=48m -XX:TieredStopAtLevel=1 -Xss512k}"
 mkdir -p /opt/keycloak/data/h2
 exec /opt/keycloak/bin/kc.sh start --optimized --import-realm
