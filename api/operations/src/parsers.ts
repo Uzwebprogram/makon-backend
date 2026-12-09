@@ -46,7 +46,7 @@ export function registerParsers(r: Router, pool: Pool): void {
     await reapStale(pool);
     const rows = (await pool.query(`SELECT ${PARSER_COLS} FROM operations.parser p ORDER BY p.id`)).rows;
     const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, p.site,
-        coalesce(sum(r.created), 0)::int AS created, coalesce(sum(r.updated + r.reposts), 0)::int AS updated,
+        coalesce(sum(r.created + r.published), 0)::int AS created, coalesce(sum(r.updated + r.reposts), 0)::int AS updated,
         coalesce(sum(r.skipped), 0)::int AS skipped, coalesce(sum(r.failed), 0)::int AS failed
       FROM generate_series(current_date - 13, current_date, interval '1 day') AS d CROSS JOIN operations.parser p
       LEFT JOIN operations.parser_run r ON r.parser_id = p.id AND r.started_at::date = d
@@ -87,7 +87,7 @@ export function registerParsers(r: Router, pool: Pool): void {
     const p = (await pool.query(`SELECT ${PARSER_COLS} FROM operations.parser p WHERE p.id = $1`, [id])).rows[0];
     if (!p) throw new Fail('NOT_FOUND');
     const d = days(c.query, 14);
-    const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, coalesce(sum(r.found), 0)::int AS found, coalesce(sum(r.created), 0)::int AS created,
+    const daily = (await pool.query(`SELECT to_char(d, 'YYYY-MM-DD') AS day, coalesce(sum(r.found), 0)::int AS found, coalesce(sum(r.created + r.published), 0)::int AS created,
         coalesce(sum(r.updated + r.reposts), 0)::int AS updated, coalesce(sum(r.skipped), 0)::int AS skipped, coalesce(sum(r.failed), 0)::int AS failed
       FROM generate_series(current_date - ($2::int - 1), current_date, interval '1 day') AS d
       LEFT JOIN operations.parser_run r ON r.parser_id = $1 AND r.started_at::date = d GROUP BY d ORDER BY d`, [id, d])).rows;
