@@ -77,6 +77,36 @@ export function registerComplexes(r: Router, pool: Pool) {
     return ok({ ...fix(row), listings: listings.map(fix) });
   });
 
+  /**
+   * Complexes from a site parser (uysot.uz). Matched by name: a new name is added (source 'import'); a known one
+   * only gets empty fields filled, and the price per m² refreshed when the entry itself came from an import.
+   */
+  r.post('/internal/v1/complexes/import', async c => {
+    const b = await c.json();
+    const items = Array.isArray(b.items) ? (b.items as Record<string, unknown>[]).slice(0, 200) : [];
+    let created = 0, updated = 0, failed = 0;
+    for (const it of items) {
+      try {
+        const v = values({ ...it, source: 'import' }, false);
+        const row = (await pool.query(`INSERT INTO listings.complex (name, developer, district_id, address, lat, lng, stage, completion, price_m2_usd, aliases, photo, website, source, note)
+            VALUES ($1, coalesce($2, ''), $3, $4, $5, $6, coalesce($7, 'building'), $8, $9, coalesce($10::text[], '{}'), $11, $12, 'import', $13)
+          ON CONFLICT ((lower(name))) DO UPDATE SET
+            developer = CASE WHEN complex.developer = '' THEN EXCLUDED.developer ELSE complex.developer END,
+            district_id = coalesce(complex.district_id, EXCLUDED.district_id), address = coalesce(complex.address, EXCLUDED.address),
+            lat = coalesce(complex.lat, EXCLUDED.lat), lng = coalesce(complex.lng, EXCLUDED.lng),
+            photo = coalesce(complex.photo, EXCLUDED.photo), website = coalesce(complex.website, EXCLUDED.website),
+            price_m2_usd = CASE WHEN complex.source = 'import' THEN coalesce(EXCLUDED.price_m2_usd, complex.price_m2_usd) ELSE coalesce(complex.price_m2_usd, EXCLUDED.price_m2_usd) END,
+            updated_at = now()
+          RETURNING (xmax = 0) AS inserted`,
+          [v.name, v.developer ?? null, v.district_id ?? null, v.address ?? null, v.lat ?? null, v.lng ?? null, v.stage ?? null, v.completion ?? null,
+            v.price_m2_usd ?? null, v.aliases ?? null, v.photo ?? null, v.website ?? null, v.note ?? null])).rows[0];
+        if (row.inserted) created++; else updated++;
+      } catch { failed++; }
+    }
+    cache = null;
+    return ok({ created, updated, failed });
+  });
+
   r.post('/v1/admin/complexes', async c => {
     staff(c.who, ['MODERATOR', 'ANALYST']);
     const b = await c.json();

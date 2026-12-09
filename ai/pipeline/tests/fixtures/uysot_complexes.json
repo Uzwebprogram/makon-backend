@@ -1,0 +1,63 @@
+{
+ "data": {
+  "current_page": 1,
+  "total": 2,
+  "data": [
+   {
+    "id": 668,
+    "name": "Turon",
+    "name_ru": "Turon",
+    "slug": "turon",
+    "latitude": 41.3234,
+    "longitude": 69.3993,
+    "image": [
+     {
+      "medium": "https://src2.marketplace.uysot.uz/image/a.webp",
+      "central": "https://src2.marketplace.uysot.uz/image/b.webp"
+     }
+    ],
+    "builder": {
+     "id": 1069,
+     "name": "NEJIN PARRANDA"
+    },
+    "brand": {
+     "id": 177,
+     "name": "Renaissance Buildings"
+    },
+    "company": {
+     "brand_name": "Renaissance Buildings"
+    },
+    "district": {
+     "id": 166,
+     "name": {
+      "uz": "Mirzo Ulug‘bek tumani",
+      "ru": "Мирзо-Улугбекский район"
+     },
+     "city": {
+      "id": 12,
+      "url": "gorod-tashkent"
+     }
+    },
+    "nearest_place": null,
+    "apartment_statistics": [
+     {
+      "rooms_count": 1,
+      "min_area": 43,
+      "min_total_price": 645000000
+     },
+     {
+      "rooms_count": 2,
+      "min_area": 53,
+      "min_total_price": 795000000
+     }
+    ]
+   },
+   {
+    "id": 1,
+    "name": "",
+    "slug": null
+   }
+  ]
+ },
+ "message": null
+}

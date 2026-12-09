@@ -1,10 +1,14 @@
-"""Site parser worker: runs OLX.uz / joymee.uz parsers on their schedule and on staff request.
+"""Site parser worker: runs the site parsers (OLX.uz, joymee.uz, top.johny.uz, uysot.uz) on their schedule and on staff request.
 
 Every TICK seconds it asks Operations which parsers are due (interval passed, or "Запустить сейчас"
 pressed in the admin panel). A run walks the newest-first listing pages up to max_pages, stops early once
 a whole page is older than what the previous run already saw, sends each ad to Listings ingest (one ad
 failing never stops the run) and reports progress every few ads. Progress answers whether staff pressed
 "Остановить"; the run then ends with status "stopped". Parsers run one at a time, politely (see http.py).
+
+Listing sites send their ads to Listings, where they wait as candidates; at the end of the run a selection
+pass puts only the best into the catalogue and drops duplicates across sites (see listings/src/selection.ts).
+uysot.uz gives residential complexes, which go to the «Новостройки и ЖК» directory.
 
     python -m pipeline.parsers.runner           # loop (all-in-one image starts it)
     python -m pipeline.parsers.runner --once olx  # one run now, for local checks
@@ -19,20 +23,23 @@ import time
 import urllib.error
 
 from .. import clients as default_clients
-from . import joymee, olx
+from . import johny, joymee, olx, uysot
 from .common import parse_time
 from .http import Fetcher, FetchError
 
 log = logging.getLogger("parsers")
-SITES = {"olx": olx, "joymee": joymee}
+SITES = {"olx": olx, "joymee": joymee, "johny": johny, "uysot": uysot}
 TICK_SECONDS = int(os.environ.get("PARSER_TICK_SECONDS", "20"))
 FLUSH_EVERY = 20
 OVERLAP = dt.timedelta(minutes=30)  # re-check a little before the cursor: ads may appear with a delay
-OUTCOME = {"created": "created", "repost": "repost", "updated_post": "updated"}
+OUTCOME = {"created": "created", "repost": "repost", "updated_post": "updated", "queued": "queued"}
+COUNTER = {"created": "created", "repost": "reposts", "updated": "updated", "queued": "queued"}
 
 
 def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None) -> dict:
     site = SITES[p["site"]]
+    if getattr(site, "KIND", "listings") == "complexes":
+        return run_complexes(p, site, clients, fetcher)
     cfg = p.get("config") or {}
     run_id = clients.start_parser_run(p["id"])["id"]
     state = dict(p.get("state") or {})
@@ -40,7 +47,7 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
     cutoff = cursor - OVERLAP if cursor else None
     newest = cursor
     fetcher = fetcher or Fetcher(int(p.get("delay_ms") or 2500))
-    c = {k: 0 for k in ("pages", "requests", "found", "created", "reposts", "updated", "skipped", "failed")}
+    c = {k: 0 for k in ("pages", "requests", "found", "created", "reposts", "updated", "skipped", "failed", "queued", "published", "duplicates", "rejected")}
     buf: dict[str, list] = {"items": [], "errors": []}
     stopped = False
     fatal: str | None = None
@@ -97,7 +104,7 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
                     try:
                         res = clients.ingest(f.payload)
                         outcome = OUTCOME.get(res.get("outcome"), "updated")
-                        c[{"created": "created", "repost": "reposts", "updated": "updated"}[outcome]] += 1
+                        c[COUNTER[outcome]] += 1
                         buf["items"].append(f.item(outcome, listing_id=res.get("listing_id")))
                     except Exception as err:  # noqa: BLE001 - one bad ad must not stop the run
                         fail(f, "ingest: " + clients.error_text(err))
@@ -113,7 +120,14 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
         log.exception("parser %s crashed", p["site"])
         fatal = fatal or f"сбой обработчика: {err}"[:900]
 
-    if fatal and not (c["created"] or c["updated"] or c["reposts"]):
+    if c["queued"]:
+        try:
+            sel = clients.select_candidates()
+            c["published"], c["duplicates"], c["rejected"] = sel.get("published", 0), sel.get("duplicates", 0), sel.get("rejected", 0)
+        except Exception as err:  # noqa: BLE001 - the ads stay queued, the next pass takes them
+            buf["errors"].append(f"отбор: {clients.error_text(err)}"[:500])
+
+    if fatal and not (c["created"] or c["updated"] or c["reposts"] or c["queued"]):
         status = "failed"
     elif stopped:
         status = "stopped"
@@ -127,6 +141,66 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
         state["newest"] = newest.isoformat()
     c["requests"] = fetcher.requests
     body = {**c, "items": buf["items"], "errors": buf["errors"], "status": status, "state": state}
+    if fatal:
+        body["error_sample"] = fatal[:1000]
+    clients.finish_parser_run(run_id, body)
+    log.info("%s run %s: %s, %s%s", p["site"], run_id, status, c, f" | {fatal}" if fatal else "")
+    return {"id": run_id, "status": status, **c}
+
+
+def run_complexes(p: dict, site, clients=default_clients, fetcher: Fetcher | None = None) -> dict:
+    """uysot.uz: walk the complex catalogue (it is small) and import it into the ЖК directory."""
+    cfg = p.get("config") or {}
+    run_id = clients.start_parser_run(p["id"])["id"]
+    fetcher = fetcher or Fetcher(int(p.get("delay_ms") or 3000))
+    c = {k: 0 for k in ("pages", "requests", "found", "created", "updated", "failed")}
+    errors: list[str] = []
+    fatal: str | None = None
+    stopped = False
+    try:
+        districts = clients.districts()
+        pages = int(p.get("max_pages") or 20)
+        page = 0
+        while page < pages:
+            try:
+                items, total = site.fetch_page(fetcher, cfg, page, districts, p.get("state") or {})
+            except FetchError as err:
+                errors.append(f"стр. {page + 1}: {err}"[:500])
+                fatal = fatal or (str(err) if page == 0 else None)
+                break
+            if not items:
+                break
+            c["pages"] += 1
+            c["found"] += len(items)
+            try:
+                res = clients.import_complexes(items)
+                for k in ("created", "updated", "failed"):
+                    c[k] += int(res.get(k) or 0)
+            except Exception as err:  # noqa: BLE001
+                c["failed"] += len(items)
+                errors.append(f"стр. {page + 1}: импорт: {clients.error_text(err)}"[:500])
+            c["requests"] = fetcher.requests
+            try:
+                if clients.parser_progress(run_id, {**c, "items": [], "errors": errors[-5:]}).get("stop"):
+                    stopped = True
+                    break
+            except Exception as err:  # noqa: BLE001
+                log.warning("progress report failed: %s", err)
+            pages = min(pages, total or pages)
+            page += 1
+    except Exception as err:  # noqa: BLE001
+        log.exception("parser %s crashed", p["site"])
+        fatal = fatal or f"сбой обработчика: {err}"[:900]
+    if fatal and not (c["created"] or c["updated"]):
+        status = "failed"
+    elif stopped:
+        status = "stopped"
+    elif c["failed"] or fatal:
+        status = "partial"
+    else:
+        status = "ok"
+    c["requests"] = fetcher.requests
+    body = {**c, "items": [], "errors": errors[-20:], "status": status, "state": p.get("state") or {}}
     if fatal:
         body["error_sample"] = fatal[:1000]
     clients.finish_parser_run(run_id, body)
