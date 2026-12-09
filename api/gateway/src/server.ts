@@ -108,7 +108,7 @@ function cors(req: IncomingMessage, res: ServerResponse): boolean {
   if (typeof origin !== 'string' || !config.corsOrigins.includes(origin)) return false;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin, Accept-Language');
-  res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, Content-Language');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After, Content-Language, Content-Disposition');
   return true;
 }
 
