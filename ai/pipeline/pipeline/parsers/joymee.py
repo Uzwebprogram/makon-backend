@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
+from . import olx
 from .common import Found, check, district_id, landmark_from_text, norm_phone, parse_time, phone_from_text, rooms_from_text, to_float, to_int, usd
 
 SITE = "joymee"
@@ -59,7 +60,7 @@ def apply_detail(f: Found, d: dict, districts: list[dict], uzs_per_usd: float | 
         "source": SITE, "channel": HOST, "message_id": int(d["id"]), "url": f.url, "posted_at": d.get("ads_at") or f.posted_at, "deal": deal,
         "text": text[:8000], "description": desc[:4000],
         "photos": [m["file"]["url"] for m in media if (m.get("file") or {}).get("url")][:15],
-        "rooms": to_int(det.get("room_quantity")) if det.get("room_quantity") is not None else rooms_from_text(title),
+        "rooms": olx.rooms(det.get("room_quantity"), title),
         "area": to_float(det.get("area_m2")),
         "floor": to_int(det.get("floor_number")), "floors": to_int(det.get("floors_count")),
         "price_usd": usd(to_float(pricing.get("price")), CURRENCY.get(pricing.get("currency"), ""), uzs_per_usd),

@@ -98,7 +98,12 @@ def usd(amount: float | None, currency: str, uzs_per_usd: float | None = None) -
 
 
 def check(payload: dict, text: str) -> str | None:
-    """Reason to skip an ad, or None when it can be ingested."""
+    """Reason to skip an ad, or None when it can be ingested. Drops impossible area/floor values."""
+    if payload.get("area") is not None and not 5 <= payload["area"] <= 2000:
+        payload["area"] = None
+    for k in ("floor", "floors"):
+        if payload.get(k) is not None and not (-2 if k == "floor" else 1) <= payload[k] <= 100:
+            payload[k] = None
     if ROOM_SHARE.search(text):
         return "койко-место / подселение"
     if payload.get("rooms") is None:
@@ -110,11 +115,6 @@ def check(payload: dict, text: str) -> str | None:
         return "нет цены"
     if payload.get("deal", "rent") == "rent" and not MIN_RENT_USD <= p <= MAX_RENT_USD:
         return f"цена вне диапазона аренды (${p})"
-    if payload.get("area") is not None and not 5 <= payload["area"] <= 2000:
-        payload["area"] = None
-    for k in ("floor", "floors"):
-        if payload.get(k) is not None and not (-2 if k == "floor" else 1) <= payload[k] <= 100:
-            payload[k] = None
     return None
 
 

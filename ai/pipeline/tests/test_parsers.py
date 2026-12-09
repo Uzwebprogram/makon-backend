@@ -70,6 +70,14 @@ class OlxTest(unittest.TestCase):
         self.assertEqual(p["district_id"], 11)
         self.assertEqual(p["phone"], "+998901234567")
 
+    def test_negotiable_price_and_bad_rooms(self):
+        ad = fixture("olx_offers.json")["data"][1]
+        ad["params"][0]["value"]["arranged"] = True  # "договорная" still has the asking price
+        ad["params"][1]["value"]["key"] = "280"      # nonsense in the form, title says 1 комнатная
+        f = olx.to_found(ad, DISTRICTS, None)
+        self.assertIsNone(f.skip)
+        self.assertEqual((f.payload["price_usd"], f.payload["rooms"]), (300, 1))
+
     def test_uzs_price_uses_olx_rate(self):
         # the UYE ad on the page says 300 у.е. = 3 622 620 сум, so 3 000 000 сум is about $248
         self.assertEqual(self.found[2].payload["price_usd"], 248)
