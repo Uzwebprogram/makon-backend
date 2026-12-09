@@ -177,15 +177,37 @@ const cursor = {
     throw new Fail('VALIDATION_ERROR', { field: 'cursor' });
   },
 };
+/** `cursor` (opaque) or `page` (1-based page number) choose the offset; `limit` is the page size. */
 export function paging(q: URLSearchParams, def = 20, max = 100) {
   const raw = q.get('limit');
   const limit = raw === null || raw === '' ? def : Number(raw);
   if (!Number.isInteger(limit) || limit < 1 || limit > max) throw new Fail('VALIDATION_ERROR', { field: 'limit' });
+  const p = q.get('page');
+  if (p !== null && p !== '') {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 1 || (n - 1) * limit >= 1_000_000) throw new Fail('VALIDATION_ERROR', { field: 'page' });
+    return { limit, offset: (n - 1) * limit };
+  }
   return { limit, offset: cursor.decode(q.get('cursor')) };
 }
-/** Rows were fetched with limit + 1 to know whether a next page exists. */
+/**
+ * Rows were fetched with limit + 1 to know whether a next page exists. When the query selected
+ * `count(*) OVER()::int AS _total`, the total row count is returned too (and stripped from the items).
+ */
 export function page<T>(rows: T[], limit: number, offset: number, extra: Record<string, unknown> = {}) {
-  return { items: rows.slice(0, limit), next_cursor: rows.length > limit ? cursor.encode(offset + limit) : null, ...extra };
+  const first = rows[0] as Record<string, unknown> | undefined;
+  const counted = first !== undefined && first !== null && typeof first === 'object' && '_total' in first;
+  const items = rows.slice(0, limit).map(r => {
+    if (!counted) return r;
+    const { _total: _t, ...rest } = r as Record<string, unknown>;
+    return rest as T;
+  });
+  const total = counted ? Number(first._total) : rows.length === 0 && offset === 0 ? 0 : undefined;
+  return {
+    items, next_cursor: rows.length > limit ? cursor.encode(offset + limit) : null,
+    prev_cursor: offset > 0 ? cursor.encode(Math.max(0, offset - limit)) : null,
+    offset, limit, ...(total === undefined ? {} : { total }), ...extra,
+  };
 }
 
 export type ServeOptions = {

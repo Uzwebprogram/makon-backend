@@ -43,3 +43,16 @@ test('client token round trip and rejection', () => {
   const forged = `${h}.${Buffer.from(JSON.stringify({ sub: 'acc-2', kind: 'realtor' })).toString('base64url')}.${s}`;
   assert.throws(() => verifyClientToken(publicKey, forged), InvalidToken);
 });
+
+test('page() reports offset, prev/next cursors and the window total', async () => {
+  const { page, paging } = await import('../http.ts');
+  const rows = Array.from({ length: 6 }, (_, i) => ({ id: i, _total: 42 }));
+  const p = page(rows, 5, 10) as Record<string, any>;
+  assert.equal(p.items.length, 5);
+  assert.equal(p.total, 42);
+  assert.ok(!('_total' in p.items[0]));
+  assert.ok(p.next_cursor && p.prev_cursor);
+  assert.equal(paging(new URLSearchParams(p.next_cursor ? { cursor: p.next_cursor, limit: '5' } : {})).offset, 15);
+  assert.deepEqual(paging(new URLSearchParams({ page: '3', limit: '25' })), { limit: 25, offset: 50 });
+  assert.equal((page([], 5, 0) as Record<string, any>).total, 0);
+});

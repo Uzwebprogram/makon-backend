@@ -126,12 +126,11 @@ r.get('/v1/admin/clients', async c => {
   const status = qOne(c.query, 'status', ['active', 'blocked'] as const);
   const kind = qOne(c.query, 'kind', ['client', 'owner', 'realtor'] as const);
   const rows = (await pool.query(
-    `SELECT ${ACCOUNT_COLS} FROM accounts.account a
+    `SELECT count(*) OVER()::int AS _total, ${ACCOUNT_COLS} FROM accounts.account a
      WHERE ($1::text IS NULL OR lower(a.first_name || ' ' || a.last_name || ' ' || coalesce(a.username, '')) LIKE '%' || lower($1) || '%' OR a.telegram_id::text = $1)
        AND ($2::text IS NULL OR a.status = $2) AND ($3::text IS NULL OR a.kind = $3)
      ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5`, [q ?? null, status ?? null, kind ?? null, limit + 1, offset])).rows;
-  const total = Number((await pool.query(`SELECT count(*) FROM accounts.account`)).rows[0].count);
-  return ok(page(rows, limit, offset, { total }));
+  return ok(page(rows, limit, offset));
 });
 r.get('/v1/admin/clients/:id', async c => {
   staff(c.who, SUPPORT);
@@ -159,7 +158,7 @@ r.get('/v1/admin/realtors', async c => {
   const { limit, offset } = paging(c.query);
   const verification = qOne(c.query, 'verification', ['pending', 'verified', 'rejected'] as const);
   const rows = (await pool.query(
-    `SELECT a.id, a.first_name, a.last_name, a.username, a.rating, a.rating_count, a.status, r.agency, r.phone, r.verification, r.plan, r.note, r.created_at, r.decided_at
+    `SELECT count(*) OVER()::int AS _total, a.id, a.first_name, a.last_name, a.username, a.rating, a.rating_count, a.status, r.agency, r.phone, r.verification, r.plan, r.note, r.created_at, r.decided_at
      FROM accounts.realtor_profile r JOIN accounts.account a ON a.id = r.account_id
      WHERE ($1::text IS NULL OR r.verification = $1) ORDER BY r.created_at DESC LIMIT $2 OFFSET $3`,
     [verification ?? null, limit + 1, offset])).rows;

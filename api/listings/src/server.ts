@@ -6,6 +6,7 @@ import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page,
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
+import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { registerComplexes } from './complexes.ts';
 import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
@@ -120,18 +121,22 @@ r.get('/v1/listings', async c => {
 
 r.get('/v1/listings/:id', async c => {
   const id = idParam(c.params.id);
-  const row = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.contact_tg IS NOT NULL OR l.contact_phone IS NOT NULL AS has_contact
-    FROM listings.listing l WHERE l.id = $1 AND l.status <> 'archived'`, [id])).rows[0];
+  const row = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.agent_id, a.name AS agent_name, a.photo AS agent_photo,
+      CASE WHEN a.id IS NOT NULL THEN true ELSE l.contact_tg IS NOT NULL OR l.contact_phone IS NOT NULL END AS has_contact
+    FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status <> 'archived'`, [id])).rows[0];
   if (!row || (row.status === 'hidden')) throw new Fail('NOT_FOUND');
   await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
-  const posts = (await pool.query(`SELECT channel, posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC LIMIT 20`, [id])).rows;
+  // Clients never see where a listing was collected from (channel, site, link): only dates and prices.
+  const posts = (await pool.query(`SELECT posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC LIMIT 20`, [id])).rows;
   const fav = await favSet(c.who.accountId, [id]);
   const revealed = c.who.accountId ? (await pool.query(`SELECT 1 FROM listings.contact_reveal WHERE account_id = $1 AND listing_id = $2`, [c.who.accountId, id])).rowCount : 0;
   return ok({
     ...(await card(row, c.lang, fav)),
-    description: row.description, has_contact: row.has_contact, contact_revealed: Boolean(revealed),
-    history: posts.map(p => ({ channel: p.channel, posted_at: p.posted_at, price_usd: p.price_usd })),
-    original_post: posts[0]?.text ?? null,
+    // A realtor's listing is handled by our realtor: their contacts in the text are masked.
+    description: row.agent_name ? maskContacts(row.description) : row.description, has_contact: row.has_contact, contact_revealed: Boolean(revealed),
+    agent: row.agent_name ? { name: row.agent_name, photo: row.agent_photo } : null,
+    history: posts.map(p => ({ posted_at: p.posted_at, price_usd: p.price_usd })),
+    original_post: posts[0] ? (row.agent_name ? maskContacts(posts[0].text) : posts[0].text) : null,
     thresholds: { good_pct: GOOD_PCT, warn_pct: WARN_PCT },
   });
 });
@@ -139,10 +144,13 @@ r.get('/v1/listings/:id', async c => {
 r.post('/v1/listings/:id/contact', async c => {
   const who = customer(c.who);
   const id = idParam(c.params.id);
-  const row = (await pool.query(`SELECT contact_phone, contact_tg, owner_kind FROM listings.listing WHERE id = $1 AND status = 'active'`, [id])).rows[0];
+  const row = (await pool.query(`SELECT l.contact_phone, l.contact_tg, l.owner_kind, a.name AS agent_name, a.phone AS agent_phone, a.telegram AS agent_tg
+    FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status = 'active'`, [id])).rows[0];
   if (!row) throw new Fail('NOT_FOUND');
   await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
-  return ok({ phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind });
+  // Realtor listings go through our realtor; an owner's listing gives the owner's own contact.
+  if (row.agent_name) return ok({ phone: row.agent_phone, telegram: row.agent_tg, owner_kind: row.owner_kind, name: row.agent_name });
+  return ok({ phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind, name: null });
 });
 
 r.post('/v1/listings/:id/reports', async c => {
@@ -228,7 +236,8 @@ r.get('/v1/admin/listings', async c => {
 r.get('/v1/admin/listings/:id', async c => {
   staff(c.who, MOD_SUPPORT);
   const id = idParam(c.params.id);
-  const l = (await pool.query(`SELECT l.*, d.name_ru AS district_name FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = $1`, [id])).rows[0];
+  const l = (await pool.query(`SELECT l.*, d.name_ru AS district_name, a.name AS agent_name, a.phone AS agent_phone FROM listings.listing l
+    LEFT JOIN listings.district d ON d.id = l.district_id LEFT JOIN listings.agent a ON a.id = l.agent_id WHERE l.id = $1`, [id])).rows[0];
   if (!l) throw new Fail('NOT_FOUND');
   const posts = (await pool.query(`SELECT id, channel, message_id, posted_at, price_usd, text, url, source FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC`, [id])).rows;
   const reports = (await pool.query(`SELECT id, kind, comment, status, created_at FROM listings.report WHERE listing_id = $1 ORDER BY created_at DESC`, [id])).rows;
@@ -264,6 +273,7 @@ r.patch('/v1/admin/listings/:id', async c => {
     if (!before) throw new Fail('NOT_FOUND');
     await db.query(`UPDATE listings.listing SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [id, ...keys.map(k => set[k])]);
     await recompute(db, id);
+    if ('owner_kind' in set) await assignAgents(db, [id]);
     await audit(db, S, c, 'listing.edit', 'listing', id, { before, after: set });
     return ok({ id, ...set });
   });
@@ -290,7 +300,7 @@ r.get('/v1/admin/reports', async c => {
   const { limit, offset } = paging(c.query);
   const status = qOne(c.query, 'status', ['open', 'accepted', 'rejected'] as const) ?? 'open';
   const kind = qOne(c.query, 'kind', ['realtor', 'same', 'scam', 'rented', 'wrong', 'other'] as const);
-  const rows = (await pool.query(`SELECT rp.id, rp.listing_id, rp.kind, rp.comment, rp.status, rp.created_at, rp.account_id,
+  const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, rp.id, rp.listing_id, rp.kind, rp.comment, rp.status, rp.created_at, rp.account_id,
       l.rooms, l.price_usd, l.owner_kind, l.photos[1] AS photo, d.name_ru AS district_name,
       (SELECT count(*) FROM listings.report x WHERE x.listing_id = rp.listing_id AND x.kind = rp.kind)::int AS same_kind_count
     FROM listings.report rp JOIN listings.listing l ON l.id = rp.listing_id LEFT JOIN listings.district d ON d.id = l.district_id
@@ -309,7 +319,10 @@ r.post('/v1/admin/reports/:id/resolve', async c => {
       [id, decision === 'accept' ? 'accepted' : 'rejected', c.who.staffId])).rows[0];
     if (!rp) throw new Fail('CONFLICT');
     if (decision === 'accept') {
-      if (rp.kind === 'realtor') await db.query(`UPDATE listings.listing SET owner_kind = 'realtor', updated_at = now() WHERE id = $1`, [rp.listing_id]);
+      if (rp.kind === 'realtor') {
+        await db.query(`UPDATE listings.listing SET owner_kind = 'realtor', updated_at = now() WHERE id = $1`, [rp.listing_id]);
+        await assignAgents(db, [Number(rp.listing_id)]);
+      }
       if (rp.kind === 'scam') await db.query(`UPDATE listings.listing SET status = 'hidden', hidden_reason = 'scam report', updated_at = now() WHERE id = $1`, [rp.listing_id]);
       if (rp.kind === 'rented') await db.query(`UPDATE listings.listing SET status = 'archived', updated_at = now() WHERE id = $1`, [rp.listing_id]);
       // Same-kind reports on the listing are settled together.
@@ -324,7 +337,7 @@ r.get('/v1/admin/duplicates', async c => {
   staff(c.who, MOD);
   const { limit, offset } = paging(c.query, 10, 50);
   const status = qOne(c.query, 'status', ['open', 'merged', 'distinct'] as const) ?? 'open';
-  const rows = (await pool.query(`SELECT dc.id, dc.score, dc.reason, dc.status, dc.created_at, row_to_json(a) AS a, row_to_json(b) AS b
+  const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, dc.id, dc.score, dc.reason, dc.status, dc.created_at, row_to_json(a) AS a, row_to_json(b) AS b
     FROM listings.duplicate_candidate dc
     JOIN LATERAL (SELECT l.id, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.landmark, l.owner_kind, l.photos[1] AS photo, l.first_seen_at, l.description, d.name_ru AS district_name,
       (SELECT channel FROM listings.post p WHERE p.listing_id = l.id ORDER BY posted_at LIMIT 1) AS channel FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = dc.listing_a) a ON true
@@ -468,6 +481,7 @@ r.get('/v1/admin/export/listings.csv', async c => {
 });
 
 registerComplexes(r, pool);
+registerAgents(r, pool);
 registerCollections(r, pool, countFeed);
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));

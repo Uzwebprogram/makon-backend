@@ -260,12 +260,12 @@ r.get('/v1/admin/requests', async c => {
   staff(c.who, ADMIN_ROLES);
   const { limit, offset } = paging(c.query, 25);
   const status = qOne(c.query, 'status', ['active', 'paused', 'closed'] as const);
-  const rows = (await pool.query(`SELECT ${REQ_COLS},
+  const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, ${REQ_COLS},
       (SELECT count(*) FROM radar.offer o WHERE o.request_id = r.id)::int AS offers_total,
       (SELECT count(*) FROM radar.offer o WHERE o.request_id = r.id AND o.status = 'open')::int AS offers_open
     FROM radar.request r WHERE ($1::text IS NULL OR r.status = $1) ORDER BY r.created_at DESC LIMIT $2 OFFSET $3`, [status ?? null, limit + 1, offset])).rows;
   const counts = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.request GROUP BY 1`)).rows.map(x => [x.status, x.n]));
-  return ok(page(rows.map(x => ({ ...view(x), account_id: x.account_id, offers_total: x.offers_total, offers_open: x.offers_open, close_reason: x.close_reason })), limit, offset, { counts }));
+  return ok(page(rows.map(x => ({ ...view(x), account_id: x.account_id, offers_total: x.offers_total, offers_open: x.offers_open, close_reason: x.close_reason, _total: x._total })), limit, offset, { counts }));
 });
 r.get('/v1/admin/requests/:id', async c => {
   staff(c.who, ADMIN_ROLES);
