@@ -239,18 +239,78 @@ class FetcherTest(unittest.TestCase):
             f.get_json("https://robots.example/private/x")
         self.assertEqual(f.requests, 0)
 
+    def test_robots_longest_match_and_wildcards(self):
+        from pipeline.parsers.http import Robots
+        shop = Robots("User-Agent: *\nAllow: /\nDisallow: /chat\nDisallow: /*?8\nDisallow: /*&8\n")
+        self.assertTrue(shop.allowed("https://top.johny.uz/ad-details/x-id1"))
+        self.assertTrue(shop.allowed("https://top.johny.uz/sitemap.xml"))
+        self.assertFalse(shop.allowed("https://top.johny.uz/toshkent/kvartiralar?877=For+rent"))
+        self.assertFalse(shop.allowed("https://top.johny.uz/chat/5"))
+        api = Robots("User-agent: *\nDisallow: /storage/chat/\nAllow: /storage/\nDisallow: /\n")
+        self.assertFalse(api.allowed("https://top-admin.johny.uz/api/get-item?page=1"))
+        self.assertTrue(api.allowed("https://top-admin.johny.uz/storage/item_images/a.jpg"))
+        self.assertFalse(api.allowed("https://top-admin.johny.uz/storage/chat/a.mp3"))
+        self.assertTrue(Robots("User-agent: *\nDisallow:\n").allowed("https://x.example/a"))
+        self.assertTrue(Robots("User-agent: other\nDisallow: /\n").allowed("https://x.example/a"))
+
 
 if __name__ == "__main__":
     unittest.main()
 
 
+def johny_page(ad: dict) -> str:
+    """A minimal Next.js page: the ad object split across two flight chunks, as the real pages do."""
+    flight = json.dumps({"item": ad}, ensure_ascii=False, separators=(",", ":"))
+    half = len(flight) // 2
+    push = lambda part: '<script>self.__next_f.push([1,%s])</script>' % json.dumps(part)
+    return "<html><body>" + push("0:" + flight[:half]) + push(flight[half:]) + "</body></html>"
+
+
+SITEMAP_XML = """<?xml version="1.0"?><urlset>
+<url><loc>https://top.johny.uz</loc><lastmod>2026-12-09T12:00:00.000Z</lastmod></url>
+<url><loc>https://top.johny.uz/ad-details/1-xonali-kvartira-ijaraga-beriladi-yashnobod-id6701</loc><lastmod>2026-12-09T10:00:00.000Z</lastmod></url>
+<url><loc>https://top.johny.uz/ad-details/1-xonali-kvartira-ijaraga-beriladi-yashnobod-id6701?lang=ru</loc><lastmod>2026-12-09T10:00:00.000Z</lastmod></url>
+<url><loc>https://top.johny.uz/ad-details/yunusobodda-6-xonali-kvartira-ijaraga-id6650</loc><lastmod>2026-12-09T11:00:00.000Z</lastmod></url>
+<url><loc>https://top.johny.uz/ad-details/4-xonali-kvartira-sotiladi-id6688</loc><lastmod>2026-12-09T11:30:00.000Z</lastmod></url>
+<url><loc>https://top.johny.uz/ad-details/lesa-ijaraga-buxoro-id2631</loc><lastmod>2026-12-09T11:40:00.000Z</lastmod></url>
+</urlset>"""
+
+
+class JohnyFetcher:
+    def __init__(self, pages: dict):
+        self.pages, self.requests, self.urls = pages, 0, []
+
+    def get_text(self, url, headers=None):
+        self.requests += 1
+        self.urls.append(url)
+        if url not in self.pages:
+            raise FetchError(url, "HTTP 404", 404)
+        return self.pages[url]
+
+
 class JohnyTest(unittest.TestCase):
-    def test_page_url(self):
-        u = johny.page_url({}, 1)
-        self.assertIn("category_id=624", u)
-        self.assertIn("region_id=208", u)
-        self.assertIn("custom_fields%5B877%5D=For+rent", u)
-        self.assertIn("page=2", u)
+    def test_sitemap_keeps_flat_rentals_newest_first(self):
+        ads = johny.sitemap_ads(SITEMAP_XML)
+        self.assertEqual([a[0] for a in ads], ["6650", "6701"])  # sale, non-flat and ?lang copies dropped
+
+    def test_ad_from_page(self):
+        ad = fixture("johny_items.json")["data"]["data"][0]
+        got = johny.ad_from_html(johny_page({**ad, "user": {"mobile": "+998"}}), str(ad["id"]))
+        self.assertEqual(got["id"], ad["id"])
+        self.assertNotIn("user", got)
+        self.assertIsNone(johny.ad_from_html("<html></html>", "1"))
+
+    def test_run_reads_sitemap_then_pages(self):
+        a, b = fixture("johny_items.json")["data"]["data"][:2]
+        b = {**b, "id": 6650}
+        f = JohnyFetcher({johny.SITEMAP: SITEMAP_XML,
+                          "https://top.johny.uz/ad-details/1-xonali-kvartira-ijaraga-beriladi-yashnobod-id6701": johny_page(a),
+                          "https://top.johny.uz/ad-details/yunusobodda-6-xonali-kvartira-ijaraga-id6650": johny_page(b)})
+        c = FakeClients()
+        res = run_parser({**PARSER, "site": "johny"}, c, f)
+        self.assertEqual((res["found"], res["skipped"], res["failed"], len(c.ingested)), (2, 0, 0, 2))
+        self.assertEqual(f.urls[0], johny.SITEMAP)
+        self.assertTrue(all("top-admin" not in u for u in f.urls))
 
     def test_items(self):
         ads = fixture("johny_items.json")["data"]["data"]
@@ -306,13 +366,10 @@ class UysotTest(unittest.TestCase):
 
 class SelectionRunTest(unittest.TestCase):
     def test_queued_ads_go_through_selection(self):
-        page = fixture("johny_items.json")
-
-        class F:
-            requests = 0
-            def get_json(self, url, headers=None):
-                self.requests += 1
-                return page if "page=1" in url else {"data": {"data": []}}
+        ads = fixture("johny_items.json")["data"]["data"]
+        urls = {f"https://top.johny.uz/ad-details/kvartira-ijaraga-id{a['id']}": johny_page(a) for a in ads}
+        sm = "<urlset>" + "".join(f"<url><loc>{u}</loc><lastmod>2026-12-09T1{i}:00:00Z</lastmod></url>" for i, u in enumerate(urls)) + "</urlset>"
+        fetcher = JohnyFetcher({johny.SITEMAP: sm, **urls})
 
         class C(FakeClients):
             def ingest(self, payload):
@@ -322,7 +379,7 @@ class SelectionRunTest(unittest.TestCase):
                 return {"published": 1, "duplicates": 1, "rejected": 0}
 
         c = C()
-        res = run_parser({"id": 3, "site": "johny", "config": {}, "max_pages": 2, "delay_ms": 1000, "state": {}}, c, F())
+        res = run_parser({"id": 3, "site": "johny", "config": {}, "max_pages": 2, "delay_ms": 1000, "state": {}}, c, fetcher)
         self.assertEqual(res["status"], "ok")
         self.assertEqual((res["queued"], res["published"], res["duplicates"], res["skipped"]), (2, 1, 1, 2))
         self.assertEqual(c.finished["published"], 1)
