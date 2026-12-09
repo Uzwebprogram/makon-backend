@@ -153,7 +153,7 @@ export function registerMoney(r: Router, pool: Pool) {
     const status = qOne(c.query, 'status', ['active', 'expired', 'cancelled'] as const);
     const q = qStr(c.query, 'q', 80);
     const account = c.query.get('account_id');
-    const rows = (await pool.query(`SELECT ${SUB_COLS} ${SUB_FROM}
+    const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, ${SUB_COLS} ${SUB_FROM}
       WHERE ($1::text IS NULL OR s.status = $1) AND ($2::text IS NULL OR lower(a.first_name || ' ' || a.last_name || ' ' || coalesce(a.username, '') || ' ' || coalesce(r.agency, '')) LIKE '%' || lower($2) || '%')
         AND ($3::uuid IS NULL OR s.account_id = $3)
       ORDER BY s.created_at DESC LIMIT $4 OFFSET $5`, [status ?? null, q ?? null, account ? uuidParam(account, 'account_id') : null, limit + 1, offset])).rows.map(num);
@@ -204,7 +204,7 @@ export function registerMoney(r: Router, pool: Pool) {
   });
 
   // payments ---------------------------------------------------------------------------------------
-  const PAY_SQL = `SELECT x.*, a.first_name, a.last_name, a.username, r.agency, s.plan FROM accounts.payment x JOIN accounts.account a ON a.id = x.account_id
+  const PAY_SQL = `SELECT count(*) OVER()::int AS _total, x.*, a.first_name, a.last_name, a.username, r.agency, s.plan FROM accounts.payment x JOIN accounts.account a ON a.id = x.account_id
     LEFT JOIN accounts.realtor_profile r ON r.account_id = x.account_id LEFT JOIN accounts.subscription s ON s.id = x.subscription_id`;
   r.get('/v1/admin/payments', async c => {
     staff(c.who, F);

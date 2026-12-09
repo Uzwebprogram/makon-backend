@@ -58,7 +58,7 @@ export function registerParsers(r: Router, pool: Pool): void {
     const { limit, offset } = paging(c.query, 30);
     const parserId = qInt(c.query, 'parser_id', 1, 1e9) ?? null;
     const status = qOne(c.query, 'status', RUN_STATUS) ?? null;
-    const rows = (await pool.query(`SELECT r.*, p.site, p.title FROM operations.parser_run r JOIN operations.parser p ON p.id = r.parser_id
+    const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, r.*, p.site, p.title FROM operations.parser_run r JOIN operations.parser p ON p.id = r.parser_id
       WHERE ($1::bigint IS NULL OR r.parser_id = $1) AND ($2::text IS NULL OR r.status = $2)
       ORDER BY r.started_at DESC LIMIT $3 OFFSET $4`, [parserId, status, limit + 1, offset])).rows;
     return ok(page(rows.map(n), limit, offset));
@@ -71,7 +71,7 @@ export function registerParsers(r: Router, pool: Pool): void {
     if (!run) throw new Fail('NOT_FOUND');
     const outcome = qOne(c.query, 'outcome', OUTCOMES) ?? null;
     const { limit, offset } = paging(c.query, 50, 200);
-    const items = (await pool.query(`SELECT * FROM operations.parser_item WHERE run_id = $1 AND ($2::text IS NULL OR outcome = $2) ORDER BY id LIMIT $3 OFFSET $4`,
+    const items = (await pool.query(`SELECT count(*) OVER()::int AS _total, * FROM operations.parser_item WHERE run_id = $1 AND ($2::text IS NULL OR outcome = $2) ORDER BY id LIMIT $3 OFFSET $4`,
       [id, outcome, limit + 1, offset])).rows;
     const counts = Object.fromEntries((await pool.query(`SELECT outcome, count(*)::int AS n FROM operations.parser_item WHERE run_id = $1 GROUP BY outcome`, [id])).rows.map(x => [x.outcome, x.n]));
     const reasons = (await pool.query(`SELECT reason, count(*)::int AS n FROM operations.parser_item WHERE run_id = $1 AND reason IS NOT NULL GROUP BY reason ORDER BY n DESC LIMIT 12`, [id])).rows;

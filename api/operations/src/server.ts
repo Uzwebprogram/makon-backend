@@ -69,7 +69,7 @@ r.patch('/v1/admin/sources/:id', async c => {
 r.get('/v1/admin/pipeline/runs', async c => {
   staff(c.who, ['ANALYST']);
   const { limit, offset } = paging(c.query, 30);
-  const rows = (await pool.query(`SELECT pr.*, s.handle FROM operations.pipeline_run pr LEFT JOIN operations.source s ON s.id = pr.source_id
+  const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, pr.*, s.handle FROM operations.pipeline_run pr LEFT JOIN operations.source s ON s.id = pr.source_id
     ORDER BY pr.started_at DESC LIMIT $1 OFFSET $2`, [limit + 1, offset])).rows;
   const day = (await pool.query(`SELECT coalesce(sum(posts_in),0)::int AS posts, coalesce(sum(skipped),0)::int AS skipped, coalesce(sum(listings_created),0)::int AS created,
     coalesce(sum(reposts),0)::int AS reposts, coalesce(sum(errors),0)::int AS errors, count(*) FILTER (WHERE status = 'failed')::int AS failed_runs
@@ -152,7 +152,7 @@ r.get('/v1/admin/tickets', async c => {
   const { limit, offset } = paging(c.query);
   const status = qOne(c.query, 'status', ['open', 'waiting', 'closed'] as const);
   const q = qStr(c.query, 'q');
-  const rows = (await pool.query(`SELECT t.*, (SELECT body FROM operations.ticket_message m WHERE m.ticket_id = t.id ORDER BY id DESC LIMIT 1) AS last_message,
+  const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, t.*, (SELECT body FROM operations.ticket_message m WHERE m.ticket_id = t.id ORDER BY id DESC LIMIT 1) AS last_message,
       (SELECT count(*) FROM operations.ticket_message m WHERE m.ticket_id = t.id)::int AS messages
     FROM operations.ticket t WHERE ($1::text IS NULL OR t.status = $1) AND ($2::text IS NULL OR t.subject ILIKE '%' || $2 || '%')
     ORDER BY t.updated_at DESC LIMIT $3 OFFSET $4`, [status ?? null, q ?? null, limit + 1, offset])).rows;
