@@ -68,8 +68,10 @@ export class KeycloakAdmin {
     const tempPassword = randomBytes(12).toString('base64url') + 'A1!';
     const res = await this.call('POST', '/users', {
       username: input.email, email: input.email, firstName: input.firstName, lastName: input.lastName, enabled: true, emailVerified: true,
-      requiredActions: ['UPDATE_PASSWORD', 'CONFIGURE_TOTP'],
-      credentials: [{ type: 'password', value: tempPassword, temporary: true }],
+      // Sign-in happens on the admin panel's own page (direct grant), which cannot run Keycloak
+      // required actions, so the first password is a normal one and 2FA is opt-in per user.
+      requiredActions: [],
+      credentials: [{ type: 'password', value: tempPassword, temporary: false }],
     });
     const id = res.location?.split('/').pop();
     if (!id) throw new Fail('SERVICE_UNAVAILABLE', { upstream: 'keycloak' });

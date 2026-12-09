@@ -41,7 +41,7 @@
       "name": "Configure OTP",
       "providerId": "CONFIGURE_TOTP",
       "enabled": true,
-      "defaultAction": true,
+      "defaultAction": false,
       "priority": 10,
       "config": {}
     },
@@ -91,7 +91,7 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
-      "directAccessGrantsEnabled": false,
+      "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": false,
       "redirectUris": [
         "${ADMIN_REDIRECT_URI}"
@@ -162,15 +162,12 @@
       "realmRoles": [
         "ADMIN"
       ],
-      "requiredActions": [
-        "UPDATE_PASSWORD",
-        "CONFIGURE_TOTP"
-      ],
+      "requiredActions": [],
       "credentials": [
         {
           "type": "password",
           "value": "${ADMIN_INITIAL_PASSWORD}",
-          "temporary": true
+          "temporary": false
         }
       ]
     }

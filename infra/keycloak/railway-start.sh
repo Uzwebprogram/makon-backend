@@ -16,4 +16,13 @@ export ADMIN_REDIRECT_URI="${ADMIN_REDIRECT_URI:-https://makon-arm.vercel.app/*}
 # small heap: fits a 512 MB Railway container (the default %-based heap gets OOM-killed)
 export JAVA_OPTS_KC_HEAP="${JAVA_OPTS_KC_HEAP:--Xms64m -Xmx256m -XX:ReservedCodeCacheSize=48m -XX:TieredStopAtLevel=1 -Xss512k}"
 mkdir -p /opt/keycloak/data/h2
+# A realm already in the store is never touched by --import-realm. When the realm file changes in a way
+# existing installs must get, bump REALM_REV: the realm is re-imported once (this replaces it, users included).
+REALM_REV=2
+MARK=/opt/keycloak/data/h2/.realm-rev
+if [ -f /opt/keycloak/data/h2/keycloakdb.mv.db ] && [ "$(cat "$MARK" 2>/dev/null)" != "$REALM_REV" ]; then
+  echo "re-importing realm makon-staff (rev $REALM_REV)"
+  /opt/keycloak/bin/kc.sh import --optimized --dir /opt/keycloak/data/import --override true
+fi
+echo "$REALM_REV" > "$MARK"
 exec /opt/keycloak/bin/kc.sh start --optimized --import-realm

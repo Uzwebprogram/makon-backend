@@ -200,7 +200,7 @@ r.post('/v1/admin/staff', async c => {
   if (!roles.length) throw new Fail('VALIDATION_ERROR', { field: 'roles', reason: 'required' });
   const res = await kc.create({ email, firstName: reqStr(b, 'first_name', { max: 60 }), lastName: reqStr(b, 'last_name', { max: 60 }), roles });
   await audit(pool, S, c, 'staff.create', 'staff', res.user.id, { email, roles });
-  // The temporary password is shown once; Keycloak forces a new password and TOTP on first sign-in.
+  // The first password is shown once; hand it over in person.
   return ok({ ...res.user, temp_password: res.tempPassword }, 201);
 });
 r.put('/v1/admin/staff/:id/roles', async c => {
