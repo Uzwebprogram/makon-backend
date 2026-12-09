@@ -163,6 +163,11 @@ services:
     build: ./ai/pipeline
     restart: unless-stopped
     environment: { INTERNAL_TOKEN: "${INTERNAL_TOKEN}", LISTINGS_URL: http://listings:3200, OPERATIONS_URL: http://operations:3400 }
+  parsers:  # OLX.uz and joymee.uz site parsers (same image, other entry point)
+    build: ./ai/pipeline
+    restart: unless-stopped
+    command: ["python", "-m", "pipeline.parsers.runner"]
+    environment: { INTERNAL_TOKEN: "${INTERNAL_TOKEN}", LISTINGS_URL: http://listings:3200, OPERATIONS_URL: http://operations:3400 }
 
   # ---- frontends: separate repos makon-arm and makon-mini-app cloned next to this one ----
   # docker compose --profile frontends up --build   (or set ADMIN_DIR / MINI_APP_DIR)

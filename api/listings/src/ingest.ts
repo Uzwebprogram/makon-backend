@@ -17,6 +17,8 @@ export type IngestInput = {
   rooms: number; area: number | null; floor: number | null; floors: number | null; price_usd: number;
   district_id: number | null; landmark: string | null; owner_kind: 'owner' | 'realtor' | 'unknown';
   commission_pct: number | null; phone: string | null; telegram: string | null; description: string;
+  /** Where the post came from: a Telegram channel or a site parser (channel then holds the site host). */
+  source?: 'telegram' | 'olx' | 'joymee'; url?: string | null; lat?: number | null; lng?: number | null; deal?: 'rent' | 'sale';
 };
 
 export const phoneHash = (phone: string | null) => {
@@ -26,10 +28,21 @@ export const phoneHash = (phone: string | null) => {
 };
 
 export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_id: number; outcome: 'updated_post' | 'repost' | 'created'; duplicate_of: number | null }> {
+  const src = x.source ?? 'telegram';
   const existing = (await db.query(`SELECT listing_id FROM listings.post WHERE channel = $1 AND message_id = $2`, [x.channel, x.message_id])).rows[0];
   if (existing) {
-    await db.query(`UPDATE listings.post SET text = $3, price_usd = $4 WHERE channel = $1 AND message_id = $2`, [x.channel, x.message_id, x.text, x.price_usd]);
-    return { listing_id: Number(existing.listing_id), outcome: 'updated_post', duplicate_of: null };
+    const id = Number(existing.listing_id);
+    await db.query(`UPDATE listings.post SET text = $3, price_usd = $4, url = coalesce($5, url) WHERE channel = $1 AND message_id = $2`,
+      [x.channel, x.message_id, x.text, x.price_usd, x.url ?? null]);
+    if (src !== 'telegram') {
+      // A site ad seen again: it is still online, so refresh the price, photos and "last seen".
+      await db.query(`UPDATE listings.listing SET price_usd = $2, last_seen_at = greatest(last_seen_at, $3::timestamptz, now()), updated_at = now(),
+        photos = CASE WHEN cardinality(photos) = 0 THEN $4 ELSE photos END, lat = coalesce(lat, $5), lng = coalesce(lng, $6),
+        status = CASE WHEN status = 'archived' THEN 'active' ELSE status END WHERE id = $1`,
+        [id, x.price_usd, x.posted_at, x.photos, x.lat ?? null, x.lng ?? null]);
+      await recompute(db, id);
+    }
+    return { listing_id: id, outcome: 'updated_post', duplicate_of: null };
   }
   const hash = phoneHash(x.phone);
   const similar = (await db.query(
@@ -44,8 +57,8 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
 
   if (same) {
     const id = Number(same.id);
-    await db.query(`INSERT INTO listings.post (listing_id, channel, message_id, posted_at, text, price_usd) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [id, x.channel, x.message_id, x.posted_at, x.text, x.price_usd]);
+    await db.query(`INSERT INTO listings.post (listing_id, channel, message_id, posted_at, text, price_usd, url, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [id, x.channel, x.message_id, x.posted_at, x.text, x.price_usd, x.url ?? null, src]);
     await db.query(`UPDATE listings.listing SET price_usd = CASE WHEN $3::timestamptz >= last_seen_at THEN $2 ELSE price_usd END,
       last_seen_at = greatest(last_seen_at, $3::timestamptz), first_seen_at = least(first_seen_at, $3::timestamptz), updated_at = now(),
       photos = CASE WHEN cardinality(photos) = 0 THEN $4 ELSE photos END WHERE id = $1`, [id, x.price_usd, x.posted_at, x.photos]);
@@ -60,13 +73,13 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
   }
   const row = (await db.query(
     `INSERT INTO listings.listing (rooms, area, floor, floors, price_usd, district_id, landmark, owner_kind, commission_pct, description,
-       photos, contact_phone, contact_tg, phone_hash, first_seen_at, last_seen_at, complex_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16) RETURNING id`,
+       photos, contact_phone, contact_tg, phone_hash, first_seen_at, last_seen_at, complex_id, deal, lat, lng)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,$18,$19) RETURNING id`,
     [x.rooms, x.area, x.floor, x.floors, x.price_usd, x.district_id, x.landmark, ownerKind, x.commission_pct, x.description,
-      x.photos, x.phone, x.telegram, hash, x.posted_at, await findComplex(db, x.text + ' ' + (x.landmark ?? ''))])).rows[0];
+      x.photos, x.phone, x.telegram, hash, x.posted_at, await findComplex(db, x.text + ' ' + (x.landmark ?? '')), x.deal ?? 'rent', x.lat ?? null, x.lng ?? null])).rows[0];
   const id = Number(row.id);
-  await db.query(`INSERT INTO listings.post (listing_id, channel, message_id, posted_at, text, price_usd) VALUES ($1,$2,$3,$4,$5,$6)`,
-    [id, x.channel, x.message_id, x.posted_at, x.text, x.price_usd]);
+  await db.query(`INSERT INTO listings.post (listing_id, channel, message_id, posted_at, text, price_usd, url, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [id, x.channel, x.message_id, x.posted_at, x.text, x.price_usd, x.url ?? null, src]);
   let duplicateOf: number | null = null;
   if (similar.length) {
     duplicateOf = Number(similar[0].id);

@@ -1,0 +1,362 @@
+{
+ "data": [
+  {
+   "id": 67032686,
+   "url": "https://www.olx.uz/d/obyavlenie/qizlarni-olamiz-sheriklikka-ID4xggm.html",
+   "title": "Qizlarni olamiz sheriklikka",
+   "created_time": "2026-12-06T15:15:02+05:00",
+   "last_refresh_time": "2026-12-06T16:41:39+05:00",
+   "description": "Chilonzor 12 kvartil <br />\nQizlarni olamiz <br />\nShu nomerga tel qilasiz",
+   "params": [
+    {
+     "key": "price",
+     "name": "Цена",
+     "type": "price",
+     "value": {
+      "value": 1200000,
+      "type": "price",
+      "arranged": false,
+      "budget": false,
+      "currency": "UZS",
+      "negotiable": true,
+      "converted_value": null,
+      "converted_currency": null,
+      "label": ""
+     }
+    },
+    {
+     "key": "number_of_rooms",
+     "name": "Количество комнат",
+     "type": "input",
+     "value": {
+      "key": "1",
+      "label": "1 "
+     }
+    },
+    {
+     "key": "total_area",
+     "name": "Общая площадь",
+     "type": "input",
+     "value": {
+      "key": "40",
+      "label": "40"
+     }
+    }
+   ],
+   "business": true,
+   "status": "active",
+   "map": {
+    "zoom": 13,
+    "lat": 41.30891,
+    "lon": 69.2574,
+    "radius": 2,
+    "show_detailed": false
+   },
+   "location": {
+    "city": {
+     "id": 4,
+     "name": "Ташкент",
+     "normalized_name": "tashkent"
+    },
+    "district": {
+     "id": 26,
+     "name": "Яккасарайский район"
+    },
+    "region": {
+     "id": 5,
+     "name": "Ташкентская область",
+     "normalized_name": "toshkent-oblast"
+    }
+   },
+   "photos": [
+    {
+     "id": 1,
+     "filename": "7in4vnh85d2q-UZ",
+     "rotation": 0,
+     "width": 721,
+     "height": 1280,
+     "link": "https://frankfurt.apollo.olxcdn.com:443/v1/files/7in4vnh85d2q-UZ/image;s={width}x{height}"
+    }
+   ],
+   "category": {
+    "id": 2156,
+    "type": "real_estate"
+   },
+   "promotion": {
+    "highlighted": true,
+    "urgent": false,
+    "top_ad": true,
+    "options": [],
+    "b2c_ad_page": false,
+    "premium_ad_page": false
+   },
+   "offer_type": "offer"
+  },
+  {
+   "id": 67066409,
+   "url": "https://www.olx.uz/d/obyavlenie/arenda-sergeli-4-yarmarka-1-komnatnaya-tehnika-mebel-5-etazh-ID4xp2h.html",
+   "title": "АРЕНДА СЕРГЕЛИ 4 Ярмарка 1 комнатная Техника мебель 5 этаж",
+   "created_time": "2026-12-09T12:09:59+05:00",
+   "last_refresh_time": "2026-12-09T12:12:09+05:00",
+   "description": "Сдаётся 1-комнатная квартира в массиве Сергели-4.<br />\n<br />\n- 5 этаж из 5<br />\n- Стоимость: 300 у.е. в месяц<br />\nТел: +998 90 123-45-67",
+   "params": [
+    {
+     "key": "price",
+     "name": "Цена",
+     "type": "price",
+     "value": {
+      "value": 300,
+      "type": "price",
+      "arranged": false,
+      "budget": false,
+      "currency": "UYE",
+      "negotiable": true,
+      "converted_value": 3622620,
+      "converted_currency": "UZS",
+      "label": ""
+     }
+    },
+    {
+     "key": "number_of_rooms",
+     "name": "Количество комнат",
+     "type": "input",
+     "value": {
+      "key": "1",
+      "label": "1 "
+     }
+    },
+    {
+     "key": "total_area",
+     "name": "Общая площадь",
+     "type": "input",
+     "value": {
+      "key": "38",
+      "label": "38"
+     }
+    },
+    {
+     "key": "floor",
+     "name": "Этаж",
+     "type": "input",
+     "value": {
+      "key": "5",
+      "label": "5 "
+     }
+    },
+    {
+     "key": "total_floors",
+     "name": "Этажность дома",
+     "type": "input",
+     "value": {
+      "key": "5",
+      "label": "5 "
+     }
+    },
+    {
+     "key": "comission",
+     "name": "Комиссионные",
+     "type": "select",
+     "value": {
+      "key": "yes",
+      "label": "Да"
+     }
+    }
+   ],
+   "business": true,
+   "status": "active",
+   "map": {
+    "zoom": 13,
+    "lat": 41.21564092,
+    "lon": 69.24201697,
+    "radius": 5,
+    "show_detailed": false
+   },
+   "location": {
+    "city": {
+     "id": 4,
+     "name": "Ташкент",
+     "normalized_name": "tashkent"
+    },
+    "district": {
+     "id": 19,
+     "name": "Сергелийский район"
+    },
+    "region": {
+     "id": 5,
+     "name": "Ташкентская область",
+     "normalized_name": "toshkent-oblast"
+    }
+   },
+   "photos": [
+    {
+     "id": 1,
+     "filename": "488sveqtd4wc1-UZ",
+     "rotation": 0,
+     "width": 721,
+     "height": 1280,
+     "link": "https://frankfurt.apollo.olxcdn.com:443/v1/files/488sveqtd4wc1-UZ/image;s={width}x{height}"
+    },
+    {
+     "id": 1,
+     "filename": "cl6escms3crd-UZ",
+     "rotation": 0,
+     "width": 721,
+     "height": 1280,
+     "link": "https://frankfurt.apollo.olxcdn.com:443/v1/files/cl6escms3crd-UZ/image;s={width}x{height}"
+    }
+   ],
+   "category": {
+    "id": 2155,
+    "type": "real_estate"
+   },
+   "promotion": {
+    "highlighted": false,
+    "urgent": false,
+    "top_ad": false,
+    "options": [],
+    "b2c_ad_page": false,
+    "premium_ad_page": false
+   },
+   "offer_type": "offer"
+  },
+  {
+   "id": 67066288,
+   "url": "https://www.olx.uz/d/obyavlenie/yunusobod-19-1-3-5-hohlovchilarga-ID4xp0k.html",
+   "title": "Юнусобод-19 2/3/5 хохловчиларга",
+   "created_time": "2026-12-09T12:00:13+05:00",
+   "last_refresh_time": "2026-12-09T12:11:54+05:00",
+   "description": "Студент, оила учун 2 хона квартира. Ориентир 555 богча. Звоните 901234567, хозяин.",
+   "params": [
+    {
+     "key": "price",
+     "name": "Цена",
+     "type": "price",
+     "value": {
+      "value": 3000000,
+      "type": "price",
+      "arranged": false,
+      "budget": false,
+      "currency": "UZS",
+      "negotiable": true,
+      "converted_value": null,
+      "converted_currency": null,
+      "label": ""
+     }
+    },
+    {
+     "key": "number_of_rooms",
+     "name": "Количество комнат",
+     "type": "input",
+     "value": {
+      "key": "2",
+      "label": "2 "
+     }
+    },
+    {
+     "key": "total_living_area",
+     "name": "Жилая площадь",
+     "type": "input",
+     "value": {
+      "key": "40",
+      "label": "40 м²"
+     }
+    },
+    {
+     "key": "kitchen_area",
+     "name": "Площадь кухни",
+     "type": "input",
+     "value": {
+      "key": "4",
+      "label": "4 м²"
+     }
+    },
+    {
+     "key": "total_area",
+     "name": "Общая площадь",
+     "type": "input",
+     "value": {
+      "key": "42",
+      "label": "42"
+     }
+    },
+    {
+     "key": "floor",
+     "name": "Этаж",
+     "type": "input",
+     "value": {
+      "key": "3",
+      "label": "3 "
+     }
+    },
+    {
+     "key": "total_floors",
+     "name": "Этажность дома",
+     "type": "input",
+     "value": {
+      "key": "5",
+      "label": "5 "
+     }
+    }
+   ],
+   "business": false,
+   "status": "active",
+   "map": {
+    "zoom": 13,
+    "lat": 41.35796,
+    "lon": 69.29318,
+    "radius": 3,
+    "show_detailed": false
+   },
+   "location": {
+    "city": {
+     "id": 4,
+     "name": "Ташкент",
+     "normalized_name": "tashkent"
+    },
+    "district": {
+     "id": 25,
+     "name": "Юнусабадский район"
+    },
+    "region": {
+     "id": 5,
+     "name": "Ташкентская область",
+     "normalized_name": "toshkent-oblast"
+    }
+   },
+   "photos": [
+    {
+     "id": 1,
+     "filename": "8isrp9my8wjq1-UZ",
+     "rotation": 0,
+     "width": 721,
+     "height": 1280,
+     "link": "https://frankfurt.apollo.olxcdn.com:443/v1/files/8isrp9my8wjq1-UZ/image;s={width}x{height}"
+    }
+   ],
+   "category": {
+    "id": 2155,
+    "type": "real_estate"
+   },
+   "promotion": {
+    "highlighted": false,
+    "urgent": false,
+    "top_ad": false,
+    "options": [],
+    "b2c_ad_page": false,
+    "premium_ad_page": false
+   },
+   "offer_type": "offer"
+  }
+ ],
+ "metadata": {
+  "total_elements": 1000,
+  "promoted": [
+   0
+  ]
+ },
+ "links": {
+  "next": {
+   "href": "https://www.olx.uz/api/v1/offers?offset=50&limit=50&category_id=1147&region_id=5&city_id=4&sort_by=created_at%3Adesc"
+  }
+ }
+}

@@ -47,3 +47,32 @@ def active_sources() -> list[dict]:
 
 def report_run(run: dict) -> None:
     call(OPERATIONS_URL, "/internal/v1/pipeline-runs", run)
+
+
+# ---- site parsers (Operations keeps their schedule and run log) ----
+def parsers() -> list[dict]:
+    return call(OPERATIONS_URL, "/internal/v1/parsers")["items"]
+
+
+def start_parser_run(parser_id: int) -> dict:
+    return call(OPERATIONS_URL, f"/internal/v1/parsers/{parser_id}/runs", {})
+
+
+def parser_progress(run_id: int, body: dict) -> dict:
+    return call(OPERATIONS_URL, f"/internal/v1/parser-runs/{run_id}/progress", body, timeout=20)
+
+
+def finish_parser_run(run_id: int, body: dict) -> dict:
+    return call(OPERATIONS_URL, f"/internal/v1/parser-runs/{run_id}/finish", body, timeout=20)
+
+
+def error_text(err: Exception) -> str:
+    """Readable reason from a failed internal call (the service's error code and field)."""
+    if isinstance(err, urllib.error.HTTPError):
+        try:
+            e = json.loads(err.read() or b"{}").get("error", {})
+            details = e.get("details") or {}
+            return f"{e.get('code', 'HTTP ' + str(err.code))}" + (f": {details.get('field')}" if details.get("field") else "")
+        except (ValueError, AttributeError):
+            return f"HTTP {err.code}"
+    return str(err)[:300]

@@ -23,7 +23,7 @@ api/                    Node.js 22.18+ (TypeScript без сборки), node:ht
   operations/           :3400  источники, запуски конвейера, настройки, тексты, обращения в поддержку
   telegram-bot/         :3500  webhook бота, кнопка mini-app, отправка уведомлений
   lib/                  общий код: HTTP, ошибки (uz/ru/en), валидация, миграции, outbox, токены
-ai/pipeline/            Python 3.13 :3600  разбор постов в поля (правила, без внешних зависимостей)
+ai/pipeline/            Python 3.13 :3600  разбор постов в поля (правила, без внешних зависимостей), парсеры OLX.uz и joymee.uz (docs/parsers.md)
 infra/                  Keycloak realm, создание БД, генерация .env
 docs/                   архитектура, ADR, инструкции
 ```
