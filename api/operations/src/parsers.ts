@@ -4,7 +4,7 @@ import { audit, days, ok, page, paging, staff, tx, type Router } from '../../lib
 import { idParam, int, oneOf, only, qInt, qOne, str } from '../../lib/valid.ts';
 
 /**
- * Парсеры сайтов (OLX.uz, joymee.uz). Staff see every parser, its schedule and run history, start a run
+ * Парсеры сайтов (OLX.uz, joymee.uz, top.johny.uz, uysot.uz). Staff see every parser, its schedule and run history, start a run
  * now, stop a running one, pause it, and open a run to see each ad it handled with a link to the source.
  * The Python worker (ai/pipeline/pipeline/parsers) polls /internal/v1/parsers and reports progress here.
  */
@@ -12,9 +12,9 @@ const S = 'operations';
 const A = ['ANALYST'];
 /** A run whose worker has not reported for this long is considered dead (container restart, crash). */
 const STALE = `interval '10 minutes'`;
-const OUTCOMES = ['created', 'repost', 'updated', 'skipped', 'failed'] as const;
+const OUTCOMES = ['created', 'repost', 'updated', 'skipped', 'failed', 'queued'] as const;
 const RUN_STATUS = ['running', 'ok', 'partial', 'failed', 'stopped'] as const;
-const COUNTERS = ['pages', 'requests', 'found', 'created', 'reposts', 'updated', 'skipped', 'failed'] as const;
+const COUNTERS = ['pages', 'requests', 'found', 'created', 'reposts', 'updated', 'skipped', 'failed', 'queued', 'published', 'duplicates', 'rejected'] as const;
 
 const n = (x: Record<string, unknown>) => ({ ...x, id: Number(x.id), ...(x.parser_id ? { parser_id: Number(x.parser_id) } : {}) });
 
@@ -29,13 +29,15 @@ const PARSER_COLS = `p.*,
   (SELECT row_to_json(x) FROM (SELECT * FROM operations.parser_run r WHERE r.parser_id = p.id ORDER BY started_at DESC LIMIT 1) x) AS last_run,
   (SELECT row_to_json(x) FROM (SELECT coalesce(sum(found),0)::int AS found, coalesce(sum(created),0)::int AS created, coalesce(sum(reposts),0)::int AS reposts,
      coalesce(sum(updated),0)::int AS updated, coalesce(sum(skipped),0)::int AS skipped, coalesce(sum(failed),0)::int AS failed, count(*)::int AS runs,
+     coalesce(sum(queued),0)::int AS queued, coalesce(sum(published),0)::int AS published, coalesce(sum(duplicates),0)::int AS duplicates, coalesce(sum(rejected),0)::int AS rejected,
      count(*) FILTER (WHERE status = 'failed')::int AS failed_runs
    FROM operations.parser_run r WHERE r.parser_id = p.id AND r.started_at > now() - interval '1 day') x) AS day,
   (SELECT row_to_json(x) FROM (SELECT coalesce(sum(found),0)::int AS found, coalesce(sum(created),0)::int AS created, coalesce(sum(reposts),0)::int AS reposts,
      coalesce(sum(updated),0)::int AS updated, coalesce(sum(skipped),0)::int AS skipped, coalesce(sum(failed),0)::int AS failed, count(*)::int AS runs,
+     coalesce(sum(queued),0)::int AS queued, coalesce(sum(published),0)::int AS published, coalesce(sum(duplicates),0)::int AS duplicates, coalesce(sum(rejected),0)::int AS rejected,
      count(*) FILTER (WHERE status = 'failed')::int AS failed_runs
    FROM operations.parser_run r WHERE r.parser_id = p.id AND r.started_at > now() - interval '7 days') x) AS week,
-  (SELECT count(*)::int FROM operations.parser_item i JOIN operations.parser_run r ON r.id = i.run_id WHERE r.parser_id = p.id AND i.outcome = 'created') AS created_total`;
+  (SELECT coalesce(sum(r.created + r.published), 0)::int FROM operations.parser_run r WHERE r.parser_id = p.id) AS created_total`;
 
 export function registerParsers(r: Router, pool: Pool): void {
   // ---- staff -----------------------------------------------------------------------------------

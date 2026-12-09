@@ -4,7 +4,7 @@ import unittest
 import urllib.error
 
 from pipeline.clients import FALLBACK_DISTRICTS
-from pipeline.parsers import common, joymee, olx
+from pipeline.parsers import common, johny, joymee, olx, uysot
 from pipeline.parsers.http import Fetcher, FetchError
 from pipeline.parsers.runner import run_parser
 
@@ -242,3 +242,88 @@ class FetcherTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JohnyTest(unittest.TestCase):
+    def test_page_url(self):
+        u = johny.page_url({}, 1)
+        self.assertIn("category_id=624", u)
+        self.assertIn("region_id=208", u)
+        self.assertIn("custom_fields%5B877%5D=For+rent", u)
+        self.assertIn("page=2", u)
+
+    def test_items(self):
+        ads = fixture("johny_items.json")["data"]["data"]
+        a, b, sale, region = [johny.to_found(x, DISTRICTS, 12100) for x in ads]
+        self.assertIsNone(a.skip)
+        p = a.payload
+        self.assertEqual((p["source"], p["channel"], p["message_id"]), ("johny", "top.johny.uz", 6701))
+        self.assertEqual(p["url"], "https://top.johny.uz/ad-details/1-xonali-kvartira-ijaraga-beriladi-yashnobod-id6701")
+        self.assertEqual((p["rooms"], p["area"], p["floor"], p["floors"], p["price_usd"]), (1, 35.0, 1, 1, 350))
+        self.assertEqual(p["owner_kind"], "realtor")
+        self.assertEqual(p["phone"], "+998955055514")
+        self.assertEqual(p["views"], 7)
+        self.assertEqual(p["district_id"], 3)
+        self.assertEqual(len(p["photos"]), 2)  # the cover repeated in the gallery counts once
+        self.assertEqual((b.payload["rooms"], b.payload["price_usd"], b.payload["owner_kind"]), (6, 500, "owner"))
+        self.assertEqual(sale.skip, "не аренда")
+        self.assertEqual(region.skip, "не город Ташкент")
+
+
+class UysotTest(unittest.TestCase):
+    def test_complexes(self):
+        data = fixture("uysot_complexes.json")["data"]["data"]
+        items = [uysot.to_item(c, DISTRICTS, {}, 12500) for c in data]
+        self.assertIsNone(items[1])
+        t = items[0]
+        self.assertEqual(t["name"], "Turon")
+        self.assertEqual(t["developer"], "Renaissance Buildings")
+        self.assertEqual(t["district_id"], 5)
+        self.assertEqual(t["price_m2_usd"], round(645000000 / 43 / 12500))
+        self.assertEqual(t["website"], "https://uysot.uz/gorod-tashkent/novostroyki/turon-668")
+        self.assertEqual(t["photo"], "https://src2.marketplace.uysot.uz/image/a.webp")
+
+    def test_run_imports_pages(self):
+        page = fixture("uysot_complexes.json")
+
+        class F:
+            requests = 0
+            def get_json(self, url, headers=None):
+                self.requests += 1
+                return page if "page=1" in url else {"data": {"data": [], "total": 2}}
+
+        class C(FakeClients):
+            def import_complexes(self, items):
+                self.imported = items
+                return {"created": len(items), "updated": 0, "failed": 0}
+
+        c = C()
+        res = run_parser({"id": 4, "site": "uysot", "config": {"city": "gorod-tashkent"}, "max_pages": 5, "delay_ms": 1000, "state": {}}, c, F())
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual((res["created"], res["found"]), (1, 1))
+        self.assertEqual(c.imported[0]["name"], "Turon")
+
+
+class SelectionRunTest(unittest.TestCase):
+    def test_queued_ads_go_through_selection(self):
+        page = fixture("johny_items.json")
+
+        class F:
+            requests = 0
+            def get_json(self, url, headers=None):
+                self.requests += 1
+                return page if "page=1" in url else {"data": {"data": []}}
+
+        class C(FakeClients):
+            def ingest(self, payload):
+                self.ingested.append(payload["message_id"])
+                return {"listing_id": None, "outcome": "queued"}
+            def select_candidates(self):
+                return {"published": 1, "duplicates": 1, "rejected": 0}
+
+        c = C()
+        res = run_parser({"id": 3, "site": "johny", "config": {}, "max_pages": 2, "delay_ms": 1000, "state": {}}, c, F())
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual((res["queued"], res["published"], res["duplicates"], res["skipped"]), (2, 1, 1, 2))
+        self.assertEqual(c.finished["published"], 1)
+        self.assertTrue(all(i["outcome"] in ("queued", "skipped") for p in c.progress for i in p["items"]))

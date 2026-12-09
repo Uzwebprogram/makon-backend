@@ -66,6 +66,15 @@ def finish_parser_run(run_id: int, body: dict) -> dict:
     return call(OPERATIONS_URL, f"/internal/v1/parser-runs/{run_id}/finish", body, timeout=20)
 
 
+def select_candidates() -> dict:
+    """Selection pass in Listings: only the best site ads reach the catalogue, duplicates are dropped."""
+    return call(LISTINGS_URL, "/internal/v1/candidates/select", {}, timeout=60)
+
+
+def import_complexes(items: list[dict]) -> dict:
+    return call(LISTINGS_URL, "/internal/v1/complexes/import", {"items": items}, timeout=30)
+
+
 def error_text(err: Exception) -> str:
     """Readable reason from a failed internal call (the service's error code and field)."""
     if isinstance(err, urllib.error.HTTPError):
