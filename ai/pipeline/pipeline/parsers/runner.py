@@ -130,7 +130,7 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
     if fatal:
         body["error_sample"] = fatal[:1000]
     clients.finish_parser_run(run_id, body)
-    log.info("%s run %s: %s, %s", p["site"], run_id, status, c)
+    log.info("%s run %s: %s, %s%s", p["site"], run_id, status, c, f" | {fatal}" if fatal else "")
     return {"id": run_id, "status": status, **c}
 
 
