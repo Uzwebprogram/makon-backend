@@ -158,6 +158,9 @@ services:
       KEYCLOAK_REALM: makon-staff
       REDIS_URL: redis://redis:6379
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:5174}
+      IMG_UPLOAD_DIR: /data/uploads
+      IMG_CACHE_DIR: /data/imgcache
+    volumes: [ "gateway-data:/data" ]
     ports: ["127.0.0.1:8000:8000"]
   pipeline:
     build: ./ai/pipeline
@@ -185,4 +188,5 @@ services:
     ports: ["127.0.0.1:5174:80"]
 
 volumes:
+  gateway-data:
   postgres-data:

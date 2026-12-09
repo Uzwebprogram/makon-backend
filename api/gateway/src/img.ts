@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -25,6 +25,10 @@ export const WIDTHS = [32, 240, 480, 800, 1200] as const;
 const MAX_BYTES = 15 * 1024 * 1024;
 
 const cacheDir = process.env.IMG_CACHE_DIR || join(tmpdir(), 'makon-img');
+// Photos that owners and realtors upload from the mini-app. Must sit on a persistent volume in production.
+const uploadDir = process.env.IMG_UPLOAD_DIR || join(tmpdir(), 'makon-uploads');
+const UPLOAD_ID = /^[a-f0-9]{32}$/;
+export const MAX_UPLOAD = 12 * 1024 * 1024;
 const cacheLimit = Number(process.env.IMG_CACHE_MB ?? 2048) * 1024 * 1024;
 
 // The box is small: one libvips thread, at most two images in work at once.
@@ -69,8 +73,8 @@ async function download(url: URL): Promise<Buffer> {
 
 const inflight = new Map<string, Promise<Buffer>>();
 
-async function render(url: URL, width: number, format: 'webp' | 'jpeg', file: string): Promise<Buffer> {
-  const src = await download(url);
+async function render(load: () => Promise<Buffer>, width: number, format: 'webp' | 'jpeg', file: string): Promise<Buffer> {
+  const src = await load();
   const out = await slot(() => {
     const img = sharp(src, { failOn: 'none', limitInputPixels: 40_000_000 }).rotate().resize({ width, withoutEnlargement: true });
     return (format === 'webp' ? img.webp({ quality: width <= 32 ? 40 : 72, effort: 3 }) : img.jpeg({ quality: 76, mozjpeg: true })).toBuffer();
@@ -85,13 +89,18 @@ async function render(url: URL, width: number, format: 'webp' | 'jpeg', file: st
 export async function serveImage(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const parsed = new URL(req.url ?? '/', 'http://localhost');
   const q = parsed.searchParams;
-  const url = allowedUrl(openPhoto(parsed.pathname.slice('/v1/img/'.length)));
+  const rest = parsed.pathname.slice('/v1/img/'.length);
+  // /v1/img/u/<id>: a photo uploaded in the mini-app; anything else is a sealed source URL.
+  const upload = rest.startsWith('u/') && UPLOAD_ID.test(rest.slice(2)) ? rest.slice(2) : null;
+  const url = upload ? null : allowedUrl(openPhoto(rest));
   const w = Number(q.get('w'));
   const width = WIDTHS.find(x => x >= w) ?? WIDTHS[WIDTHS.length - 1];
-  if (!url) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('not found'); return; }
+  if (!url && !upload) { res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('not found'); return; }
+  const load = upload ? () => readFile(join(uploadDir, `${upload}.webp`)) : () => download(url!);
+  const source = upload ? `upload:${upload}` : url!.href;
 
   const format = /image\/webp/.test(String(req.headers.accept ?? '')) ? 'webp' : 'jpeg';
-  const key = createHash('sha256').update(`${url.href}|${width}|${format}`).digest('hex');
+  const key = createHash('sha256').update(`${source}|${width}|${format}`).digest('hex');
   const file = join(cacheDir, `${key}.${format}`);
   const headers = { 'Content-Type': `image/${format}`, 'Cache-Control': 'public, max-age=31536000, immutable', Vary: 'Accept', 'Cross-Origin-Resource-Policy': 'cross-origin', 'X-Content-Type-Options': 'nosniff' };
   try {
@@ -101,17 +110,34 @@ export async function serveImage(req: IncomingMessage, res: ServerResponse): Pro
     } catch {
       let job = inflight.get(key);
       if (!job) {
-        job = render(url, width, format, file).finally(() => inflight.delete(key));
+        job = render(load, width, format, file).finally(() => inflight.delete(key));
         inflight.set(key, job);
       }
       body = await job;
     }
     res.writeHead(200, { ...headers, 'Content-Length': body.length }).end(req.method === 'HEAD' ? undefined : body);
   } catch (err) {
-    log('warn', 'image proxy served a placeholder', { host: url.hostname, error: String((err as Error)?.message ?? err) });
+    log('warn', 'image proxy served a placeholder', { host: url?.hostname ?? 'upload', error: String((err as Error)?.message ?? err) });
     const tile = await placeholder();
     res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': tile.length, 'Cache-Control': 'public, max-age=120', 'X-Content-Type-Options': 'nosniff' }).end(req.method === 'HEAD' ? undefined : tile);
   }
+}
+
+/**
+ * POST /v1/me/photos (raw image body). Normalises an owner's photo once: EXIF rotation applied, metadata
+ * (GPS included) stripped, at most 1600 px, WebP. Returns the path the listing stores: /v1/img/u/<id>.
+ */
+export async function acceptUpload(body: Buffer): Promise<string> {
+  const meta = await sharp(body, { failOn: 'error', limitInputPixels: 50_000_000 }).metadata().catch(() => null);
+  if (!meta?.format || !['jpeg', 'png', 'webp', 'heif', 'avif', 'gif', 'tiff'].includes(meta.format)) throw new Error('not an image');
+  const out = await slot(() => sharp(body, { failOn: 'none', limitInputPixels: 50_000_000 }).rotate()
+    .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 80, effort: 4 }).toBuffer());
+  const id = randomBytes(16).toString('hex');
+  await mkdir(uploadDir, { recursive: true });
+  const file = join(uploadDir, `${id}.webp`);
+  await writeFile(`${file}.tmp`, out);
+  await rename(`${file}.tmp`, file);
+  return `/v1/img/u/${id}`;
 }
 
 /** Keeps the disk cache under IMG_CACHE_MB by deleting the least recently written files. */

@@ -6,7 +6,8 @@ import { uuidv7 } from '../../lib/ids.ts';
 import { loadKey, signClientToken } from '../../lib/token.ts';
 import { bool, oneOf, only, qOne, qStr, reqStr, str, strList, uuidParam } from '../../lib/valid.ts';
 import { GRANTABLE, KeycloakAdmin, type StaffRole } from './keycloak.ts';
-import { verifyInitData, type TelegramUser } from './telegram.ts';
+import { normalizePhone, verifyContact, verifyInitData, type TelegramUser } from './telegram.ts';
+import { callService } from '../../lib/internal.ts';
 import { attribute, registerGrowth, startCampaignWorker } from './growth.ts';
 import { registerMoney, startExpiryWorker } from './money.ts';
 
@@ -31,13 +32,14 @@ const kc = new KeycloakAdmin({
 });
 
 const SUPPORT = ['SUPPORT', 'MARKETER', 'MODERATOR'];
-const ACCOUNT_COLS = `a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.photo_url, a.lang, a.notify_mode, a.kind, a.status,
+const ACCOUNT_COLS = `a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.photo_url, a.lang, a.notify_mode, a.kind, a.status, a.phone, a.phone_verified_at,
   a.blocked_reason, a.rating, a.rating_count, a.created_at, a.last_seen_at`;
 
 function me(a: Record<string, any>) {
   return {
     id: a.id, first_name: a.first_name, last_name: a.last_name, username: a.username, photo_url: a.photo_url,
     lang: a.lang, notify_mode: a.notify_mode, kind: a.kind,
+    phone_verified: Boolean(a.phone_verified_at), phone: a.phone ? a.phone.replace(/^(\+998)(\d{2})\d{3}(\d{2})(\d{2})$/, '$1 $2 *** $3 $4') : null,
     rating: a.rating === null ? null : Number(a.rating), rating_count: a.rating_count,
     realtor: a.verification ? { agency: a.agency, verification: a.verification, plan: a.plan } : null,
   };
@@ -102,6 +104,41 @@ r.patch('/v1/me', async c => {
   await pool.query(`UPDATE accounts.account SET lang = coalesce($2, lang), notify_mode = coalesce($3, notify_mode),
     kind = CASE WHEN kind = 'realtor' THEN kind ELSE coalesce($4, kind) END WHERE id = $1`, [id, lang ?? null, notify ?? null, kind ?? null]);
   return ok(me(await loadAccount(id)));
+});
+
+/**
+ * Short registration for people who post flats: pick "owner" or "realtor" and confirm the phone with
+ * Telegram's share-contact. A number seen on 3+ different flats in the last 30 days is a realtor's,
+ * whatever was picked (TZ: limits and quotas depend on the role). Returns a fresh token with the role.
+ */
+const listingsUrl = url('LISTINGS_URL', '');
+r.post('/v1/me/register', async c => {
+  const id = customer(c.who);
+  const b = await c.json();
+  only(b, ['role', 'contact', 'dev_phone', 'agency']);
+  const role = oneOf(b, 'role', ['owner', 'realtor'] as const)!;
+  const agency = str(b, 'agency', { max: 120, optional: true });
+  const a = await loadAccount(id);
+  let phone: string | null = null;
+  if (typeof b.contact === 'string' && b.contact) {
+    const v = verifyContact(b.contact, botToken, 900);
+    if (v && v.userId === Number(a.telegram_id)) phone = v.phone;
+  } else if (devLogin && typeof b.dev_phone === 'string') phone = normalizePhone(b.dev_phone);
+  if (!phone) throw new Fail('PHONE_NOT_VERIFIED');
+  const other = (await pool.query(`SELECT 1 FROM accounts.account WHERE phone = $1 AND id <> $2`, [phone, id])).rowCount;
+  if (other) throw new Fail('PHONE_TAKEN');
+  let seen = 0;
+  try { seen = (await callService<{ listings: number }>(listingsUrl, '/internal/v1/phone-stats', { body: { phone }, token: internalToken, requestId: c.requestId })).listings; } catch { /* unknown: trust the choice for now */ }
+  const kind = role === 'realtor' || seen >= 3 ? 'realtor' : 'owner';
+  await tx(pool, async db => {
+    await db.query(`UPDATE accounts.account SET phone = $2, phone_verified_at = now(), kind = $3 WHERE id = $1`, [id, phone, kind]);
+    if (kind === 'realtor') await db.query(
+      `INSERT INTO accounts.realtor_profile (account_id, agency, phone) VALUES ($1, $2, $3)
+       ON CONFLICT (account_id) DO UPDATE SET agency = coalesce(excluded.agency, accounts.realtor_profile.agency), phone = excluded.phone`, [id, agency ?? null, phone]);
+  });
+  const fresh = await loadAccount(id);
+  const token = signClientToken(privateKey, { sub: fresh.id, kind: fresh.kind, tg: Number(fresh.telegram_id) }, tokenTtl);
+  return ok({ access_token: token, token_type: 'Bearer', expires_in: tokenTtl, account: me(fresh), detected_realtor: role === 'owner' && kind === 'realtor' });
 });
 
 r.post('/v1/me/realtor-application', async c => {
@@ -268,7 +305,8 @@ r.patch('/v1/admin/staff/:id', async c => {
 // ---- internal -------------------------------------------------------------------------------
 r.get('/internal/v1/accounts/:id', async (c: Ctx) => {
   const a = await loadAccount(uuidParam(c.params.id));
-  return ok({ id: a.id, telegram_id: Number(a.telegram_id), lang: a.lang, notify_mode: a.notify_mode, status: a.status, first_name: a.first_name, kind: a.kind });
+  return ok({ id: a.id, telegram_id: Number(a.telegram_id), lang: a.lang, notify_mode: a.notify_mode, status: a.status, first_name: a.first_name, kind: a.kind,
+    username: a.username, phone: a.phone_verified_at ? a.phone : null, agency: a.agency ?? null });
 });
 r.post('/internal/v1/accounts/lookup', async c => {
   const b = await c.json();

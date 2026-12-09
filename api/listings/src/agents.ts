@@ -22,8 +22,8 @@ export async function assignAgents(db: Pool | PoolClient, ids?: number[]): Promi
   const scope = ids ? 'AND id = ANY($1::bigint[])' : '';
   const args = ids ? [ids] : [];
   await db.query(`UPDATE listings.listing SET agent_id = NULL WHERE agent_id IS NOT NULL ${scope}
-    AND (owner_kind <> 'realtor' OR agent_id NOT IN (SELECT id FROM listings.agent WHERE active))`, args);
-  const todo = (await db.query(`SELECT id FROM listings.listing WHERE owner_kind = 'realtor' AND agent_id IS NULL AND status <> 'archived' ${scope} ORDER BY id`, args)).rows;
+    AND (owner_kind <> 'realtor' OR author_id IS NOT NULL OR agent_id NOT IN (SELECT id FROM listings.agent WHERE active))`, args);
+  const todo = (await db.query(`SELECT id FROM listings.listing WHERE owner_kind = 'realtor' AND author_id IS NULL AND agent_id IS NULL AND status <> 'archived' ${scope} ORDER BY id`, args)).rows;
   if (!todo.length) return 0;
   const agents = (await db.query(`SELECT a.id, (SELECT count(*) FROM listings.listing l WHERE l.agent_id = a.id AND l.status <> 'archived')::int AS n
     FROM listings.agent a WHERE a.active ORDER BY a.id`)).rows as { id: number; n: number }[];
@@ -63,7 +63,7 @@ export function registerAgents(r: Router, pool: Pool) {
         (SELECT count(*) FROM listings.contact_reveal cr JOIN listings.listing l ON l.id = cr.listing_id
           WHERE l.agent_id = a.id AND cr.created_at > now() - interval '7 days')::int AS contacts_7d
       FROM listings.agent a ORDER BY a.active DESC, a.id`)).rows;
-    const unassigned = Number((await pool.query(`SELECT count(*) FROM listings.listing WHERE owner_kind = 'realtor' AND agent_id IS NULL AND status = 'active'`)).rows[0].count);
+    const unassigned = Number((await pool.query(`SELECT count(*) FROM listings.listing WHERE owner_kind = 'realtor' AND author_id IS NULL AND agent_id IS NULL AND status = 'active'`)).rows[0].count);
     return ok({ items, unassigned });
   });
 

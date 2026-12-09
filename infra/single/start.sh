@@ -88,7 +88,7 @@ run telegram-bot PORT=3500 MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.v
 # site parsers (OLX.uz, joymee.uz): schedule and run log live in Operations, see the admin page "Парсеры"
 (cd /app/py && exec python3 -m pipeline.parsers.runner) &
 sleep 2
-run gateway PORT=${PORT:-8080} IMG_CACHE_DIR=${IMG_CACHE_DIR:-$DATA/imgcache} PIPELINE_URL=http://127.0.0.1:3600 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:9} TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1} \
+run gateway PORT=${PORT:-8080} IMG_CACHE_DIR=${IMG_CACHE_DIR:-$DATA/imgcache} IMG_UPLOAD_DIR=${IMG_UPLOAD_DIR:-$DATA/uploads} PIPELINE_URL=http://127.0.0.1:3600 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:9} TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1} \
   CORS_ORIGINS=${CORS_ORIGINS:-https://makon-mini-app.vercel.app,https://makon-arm.vercel.app}
 
 # If any process stops, stop the container so the host restarts it.
