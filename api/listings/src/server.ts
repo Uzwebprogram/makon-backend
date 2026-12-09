@@ -5,6 +5,7 @@ import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page,
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
+import { registerComplexes } from './complexes.ts';
 import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
@@ -445,6 +446,8 @@ r.get('/v1/admin/export/listings.csv', async c => {
     ['market_price_usd', 'Рынок $'], ['market_delta_pct', 'От рынка %'], ['suspicious', 'Подозрительное'], ['views', 'Просмотры'], ['posts', 'Постов'],
     ['channels', 'Каналы'], ['contacts', 'Открытий контакта'], ['favorites', 'В избранном'], ['first_seen_at', 'Появилось'], ['last_seen_at', 'Последний пост']], rows);
 });
+
+registerComplexes(r, pool);
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 

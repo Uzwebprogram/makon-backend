@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { enqueue } from '../../lib/outbox.ts';
+import { findComplex } from './complexes.ts';
 import { recompute } from './market.ts';
 
 /**
@@ -59,10 +60,10 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
   }
   const row = (await db.query(
     `INSERT INTO listings.listing (rooms, area, floor, floors, price_usd, district_id, landmark, owner_kind, commission_pct, description,
-       photos, contact_phone, contact_tg, phone_hash, first_seen_at, last_seen_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15) RETURNING id`,
+       photos, contact_phone, contact_tg, phone_hash, first_seen_at, last_seen_at, complex_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16) RETURNING id`,
     [x.rooms, x.area, x.floor, x.floors, x.price_usd, x.district_id, x.landmark, ownerKind, x.commission_pct, x.description,
-      x.photos, x.phone, x.telegram, hash, x.posted_at])).rows[0];
+      x.photos, x.phone, x.telegram, hash, x.posted_at, await findComplex(db, x.text + ' ' + (x.landmark ?? ''))])).rows[0];
   const id = Number(row.id);
   await db.query(`INSERT INTO listings.post (listing_id, channel, message_id, posted_at, text, price_usd) VALUES ($1,$2,$3,$4,$5,$6)`,
     [id, x.channel, x.message_id, x.posted_at, x.text, x.price_usd]);
