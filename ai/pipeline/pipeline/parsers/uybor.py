@@ -52,7 +52,7 @@ def to_found(ad: dict, districts: list[dict], rate: float | None = None, deal: s
     price = to_float(prices.get("usd")) if prices.get("usd") else None
     payload = payload_base(SITE, HOST, ad["id"], f.url, f.posted_at, title, desc, deal)
     payload.update({
-        "photos": [m.get("url") for m in ad.get("media") or []],
+        "photos": [original_photo(m.get("url")) for m in ad.get("media") or [] if m.get("url")],
         "rooms": rooms, "area": to_float(ad.get("square")), "floor": to_int(ad.get("floor")), "floors": to_int(ad.get("floorTotal")),
         "price_usd": round(price) if price else usd(to_float(ad.get("price")), (ad.get("priceCurrency") or "").upper(), rate),
         "district_id": district_id([_name(ad.get("district")), ad.get("address"), desc], districts),
@@ -73,3 +73,8 @@ def needs_detail(f: Found) -> bool:
 
 def fetch_detail(fetcher, f: Found, cfg: dict, districts: list[dict], state: dict) -> Found:
     return f
+
+
+def original_photo(url: str) -> str:
+    """Uybor's media/n/<id> is a ~2.5 KB thumbnail; media/o/<id> is the original photo."""
+    return url.replace("/api/v1/media/n/", "/api/v1/media/o/", 1)

@@ -32,3 +32,14 @@ test('clients get opaque photo paths that hide the source', () => {
   assert.equal(openPhoto(bad), null, 'tampered token is refused');
   assert.equal(openPhoto('not-a-token'), null);
 });
+
+test('photos sent without a content-type are recognised by their bytes', async () => {
+  const { looksLikeImage } = await import('../src/img.ts');
+  const sharp = (await import('sharp')).default;
+  const jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#000' } }).jpeg().toBuffer();
+  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#000' } }).png().toBuffer();
+  const webp = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#000' } }).webp().toBuffer();
+  assert.ok(looksLikeImage(jpeg) && looksLikeImage(png) && looksLikeImage(webp));
+  assert.equal(looksLikeImage(Buffer.from('<!doctype html><html>nope</html>')), false);
+  assert.equal(looksLikeImage(Buffer.alloc(3)), false);
+});

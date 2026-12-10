@@ -43,7 +43,7 @@ class UyborTest(unittest.TestCase):
         self.assertIsNone(f.skip)
         self.assertEqual((p["rooms"], p["area"], p["floor"], p["floors"], p["price_usd"], p["district_id"]), (2, 54.0, 3, 9, 500, 2))
         self.assertEqual((p["owner_kind"], p["views"], p["source"], p["channel"]), ("owner", 42, "uybor", "uybor.uz"))
-        self.assertEqual(len(p["photos"]), 2)
+        self.assertEqual(p["photos"], ["https://api.uybor.uz/api/v1/media/o/1.jpeg", "https://api.uybor.uz/api/v1/media/o/2.jpeg"], "originals, not the 2.5 KB thumbnails")
         self.assertEqual(p["url"], "https://uybor.uz/listings/501")
         self.assertNotIn("user", f.raw)  # no personal data kept in the run log
 

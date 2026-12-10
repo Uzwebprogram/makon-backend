@@ -50,6 +50,18 @@ let blank: Promise<Buffer> | null = null;
 /** Neutral tile in the app's beige, shown when the origin photo cannot be had. */
 const placeholder = () => (blank ??= sharp({ create: { width: 8, height: 6, channels: 3, background: '#E3D7C4' } }).png().toBuffer());
 
+const UNTYPED = new Set(['', 'application/octet-stream', 'binary/octet-stream']);
+
+/** JPEG, PNG, WebP, GIF or AVIF/HEIF by their first bytes. */
+export function looksLikeImage(b: Buffer): boolean {
+  if (b.length < 12) return false;
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return true;
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return true;
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return true;
+  if (b.toString('latin1', 0, 4) === 'GIF8') return true;
+  return b.toString('latin1', 4, 8) === 'ftyp' && /^(avif|avis|heic|heix|mif1)$/.test(b.toString('latin1', 8, 12));
+}
+
 /** Follows at most 3 redirects, each checked against the allowlist; returns the image bytes. */
 async function download(url: URL): Promise<Buffer> {
   let current = url;
@@ -62,10 +74,13 @@ async function download(url: URL): Promise<Buffer> {
       continue;
     }
     if (!r.ok) throw new Error(`origin ${r.status}`);
-    if (!(r.headers.get('content-type') ?? '').startsWith('image/')) throw new Error('not an image');
+    const type = (r.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    // Some origins (api.uybor.uz) send photos with no content-type at all: then the bytes must say image
+    if (!type.startsWith('image/') && !UNTYPED.has(type)) throw new Error('not an image');
     if (Number(r.headers.get('content-length') ?? 0) > MAX_BYTES) throw new Error('too large');
     const buf = Buffer.from(await r.arrayBuffer());
     if (buf.length > MAX_BYTES) throw new Error('too large');
+    if (!type.startsWith('image/') && !looksLikeImage(buf)) throw new Error('not an image');
     return buf;
   }
   throw new Error('too many redirects');
