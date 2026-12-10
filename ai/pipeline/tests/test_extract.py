@@ -48,6 +48,14 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual((x.owner_kind, x.phone, x.telegram), ("realtor", "+998941112233", "@Some_agent1"))
         self.assertNotIn("1112233", x.description)
 
+    def test_no_makler_channel_is_not_a_realtor_channel(self):
+        post = "Yunusobod-19, 2 xonali kvartira 3/9, oilaga ijaraga beriladi. Narx 500$. Tel 941112233"
+        for handle, title in (("@bez_makler", "Bez Makler"), ("@maklersiztop_toshkent_ijara", "Maklersiz TOP"), ("@ijaraga_kvartiralar_bezmakler", "BezMakler Kvartiralar")):
+            x = extract(post, D, handle, title)
+            self.assertIsInstance(x, Extracted)
+            self.assertNotEqual(x.owner_kind, "realtor", handle)
+        self.assertEqual(extract(post, D, "@arenda_kvartira_ijaraga_makler", "KVARTIRA ARENDA IJARAGA").owner_kind, "realtor")
+
     def test_realtor_shorthand(self):
         x = extract("Сабзавод. Навастройка. 3/1/3 мебель техника. 550. Уе. Ойла. Кизла. 991112233 г/м", D,
                     "@some_arenda", "ARZON ARENDA YUNUSOBOD РЕЛТОР")

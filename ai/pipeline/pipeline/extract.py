@@ -15,7 +15,7 @@ RENT = re.compile(r"(ijara|аренд|arenda|сда[её]тся|сдаю|сда�
 SALE = re.compile(r"(sotiladi|sotaman|прода[её]тся|продам|продаю|for sale)", re.I)
 OWNER = re.compile(r"(egasidan|uy egasi|o'zim beraman|хозяин|собственник|без посредник|без риелтор|rieltorlar bezovta|rieltorsiz|от хозяина)", re.I)
 REALTOR = re.compile(r"(komissiya|комисси|услуг[аи]|xizmat haqi|rieltor|агентств|agentlik|realty|ри[еэ]л?тор|рел?тор|makler|маклер)", re.I)
-NO_REALTOR = re.compile(r"rieltorlar bezovta|без ри[еэ]лтор|rieltorsiz|maklersiz|без маклер", re.I)
+NO_REALTOR = re.compile(r"rieltorlar bezovta|без ри[еэ]лтор|rieltorsiz|maklersiz|без[\s_-]*маклер|bez[\s_-]*makler", re.I)
 ROOM_WORDS = [
     (re.compile(r"(однушк|однокомнат|bir\s*xonali|студи)", re.I), 1),
     (re.compile(r"(двушк|двухкомнат|ikki\s*xonali)", re.I), 2),
@@ -159,7 +159,9 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
     if OWNER.search(t):
         owner_kind = "owner"
         signals.append("owner_words")
-    realtor_source = bool(REALTOR.search(normalize(f"{source_title or ''} {channel or ''}")))
+    source_name = normalize(f"{source_title or ''} {channel or ''}")
+    # "Bez makler", "Maklersiz TOP" are owners' channels: the word makler there says the opposite
+    realtor_source = bool(REALTOR.search(source_name)) and not NO_REALTOR.search(source_name)
     if (REALTOR.search(t) or (realtor_source and owner_kind == "unknown")) and not NO_REALTOR.search(t):
         owner_kind = "realtor"
         signals.append("realtor_words" if REALTOR.search(t) else "realtor_channel")
