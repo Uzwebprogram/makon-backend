@@ -77,6 +77,9 @@ function feedFilter(q: URLSearchParams) {
     rooms, roomsList, districtIds,
     district: qStr(q, 'district', 40),
     priceMin: qInt(q, 'price_min', 0, 1_000_000), priceMax: qInt(q, 'price_max', 0, 1_000_000),
+    floorMin: qInt(q, 'floor_min', -2, 100), floorMax: qInt(q, 'floor_max', -2, 100),
+    areaMin: qInt(q, 'area_min', 0, 2000), areaMax: qInt(q, 'area_max', 0, 2000),
+    notFirst: q.get('not_first') === '1', notLast: q.get('not_last') === '1', withPhoto: q.get('with_photo') === '1',
     ownersOnly: q.get('owners_only') === '1' || q.get('owners_only') === 'true',
     pick: qOne(q, 'pick', ['week'] as const),
     sort: qOne(q, 'sort', ['new', 'price_asc', 'price_desc', 'market'] as const) ?? 'new',
@@ -101,6 +104,13 @@ function feedSql(q: URLSearchParams) {
   if (f.priceMin !== undefined) add('l.price_usd >= $?', f.priceMin);
   if (f.priceMax !== undefined) add('l.price_usd <= $?', f.priceMax);
   if (f.ownersOnly) where.push(`l.owner_kind IN ('verified', 'owner')`);
+  if (f.floorMin !== undefined) add('l.floor >= $?', f.floorMin);
+  if (f.floorMax !== undefined) add('l.floor <= $?', f.floorMax);
+  if (f.areaMin !== undefined) add('l.area >= $?', f.areaMin);
+  if (f.areaMax !== undefined) add('l.area <= $?', f.areaMax);
+  if (f.notFirst) where.push('l.floor IS NOT NULL AND l.floor > 1');
+  if (f.notLast) where.push('(l.floor IS NULL OR l.floors IS NULL OR l.floor < l.floors)');
+  if (f.withPhoto) where.push(`cardinality(l.photos) > 0`);
   const complex = qInt(q, 'complex', 1, 1_000_000);
   if (complex) add('l.complex_id = $?', complex);
   if (f.pick === 'week') { add('l.market_delta_pct <= $?', GOOD_PCT); where.push(`l.owner_kind <> 'realtor'`, `l.suspicious = false`, `l.first_seen_at > now() - interval '14 days'`); }
