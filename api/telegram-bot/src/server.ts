@@ -100,10 +100,13 @@ const lastFileId = (msg: any): string | undefined => msg?.photo?.[msg.photo.leng
  * Radar digest: ONE post. An album with one photo per flat (up to 10) and the selling text right under it with
  * a "Смотреть" button; with a single photo it is one photo message with the text as its caption.
  */
-async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; count: number; listings: Card[] }, eventId: string): Promise<unknown> {
+async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; count: number; offers: number; listings: Card[] }, eventId: string): Promise<unknown> {
   const cards = d.listings.slice(0, 10);
-  const text = digestText(lang, cards, d.count, d.digest_id);
-  const button = { inline_keyboard: [[{ text: T.viewAll[lang].replace('{n}', String(Math.min(d.count, 10))), callback_data: `dg:${d.digest_id}` }]] };
+  const text = digestText(lang, cards, d.count, d.digest_id, d.offers);
+  const button = { inline_keyboard: [
+    [{ text: T.viewAll[lang].replace('{n}', String(Math.min(d.count, 10))), callback_data: `dg:${d.digest_id}` }],
+    ...(d.offers ? [[{ text: `${T.openOffers[lang]} (${d.offers})`, web_app: { url: appUrl('offers') } }]] : []),
+  ] };
   const files = new Map<string, Buffer>();
   const withPhoto: { card: Card; media: string }[] = [];
   const inputs = await Promise.all(cards.map((c, i) => photoInput(c, `p${i}`, files)));
@@ -229,7 +232,7 @@ r.post('/internal/v1/send', async c => {
   const kind = oneOf(b, 'kind', ['match', 'offer', 'offer_accepted', 'digest'] as const)!;
   const data = (b.data ?? {}) as Record<string, any>;
   if (kind === 'digest' && Array.isArray(data.listings) && typeof data.digest_id === 'string') {
-    await sendDigest(chatId, lang, { digest_id: data.digest_id, count: Number(data.count) || data.listings.length, listings: data.listings }, eventId);
+    await sendDigest(chatId, lang, { digest_id: data.digest_id, count: Number(data.count) || data.listings.length, offers: Number(data.offers) || 0, listings: data.listings }, eventId);
   } else {
     const m = compose(kind, lang, data);
     await tg('sendMessage', { chat_id: chatId, text: m.text, reply_markup: appButton(lang, m.path, T.look[lang]), disable_web_page_preview: true });

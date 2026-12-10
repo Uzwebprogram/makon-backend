@@ -78,6 +78,15 @@ async function lookupAccounts(ids: string[]): Promise<Map<string, Record<string,
   } catch { return new Map(); }
 }
 
+/** Contacts of listings (owner's or our realtor's) by listing id; `reveal` records the opening. Empty if listings is down. */
+async function listingContactMap(accountId: string, ids: number[], reveal: boolean): Promise<Map<number, Record<string, any>>> {
+  if (!ids.length) return new Map();
+  try {
+    const res = await callService<{ items: Record<string, any>[] }>(listingsUrl, '/internal/v1/listings/contacts', { token: internalToken, body: { account_id: accountId, ids, reveal } });
+    return new Map(res.items.map(x => [Number(x.listing_id), x]));
+  } catch { return new Map(); }
+}
+
 const r = new Router();
 
 // ---- client: requests -----------------------------------------------------------------------
@@ -159,11 +168,23 @@ r.get('/v1/me/offers', async c => {
   const rows = (await pool.query(`SELECT o.* FROM radar.offer o JOIN radar.request r ON r.id = o.request_id
     WHERE r.account_id = $1 AND (CASE WHEN $2 = 'new' THEN o.status IN ('new', 'seen') ELSE o.status IN ('open', 'declined') END)
     ORDER BY o.created_at DESC LIMIT 100`, [who, tab])).rows;
-  const people = await lookupAccounts(rows.map(o => o.from_account_id));
+  const people = await lookupAccounts(rows.map(o => o.from_account_id).filter(Boolean));
+  // Makon's own offers (collected listings): the contact is the listing's (owner, or our realtor)
+  const autoOpen = rows.filter(o => o.from_kind === 'makon' && o.status === 'open' && o.listing_id !== null).map(o => Number(o.listing_id));
+  const listingContacts = await listingContactMap(who, autoOpen, false);
   const active = (await pool.query(`SELECT id FROM radar.request WHERE account_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [who])).rows[0];
   const pendingN = Number((await pool.query(`SELECT count(*) FROM radar.offer o JOIN radar.request r ON r.id = o.request_id WHERE r.account_id = $1 AND o.status IN ('new','seen')`, [who])).rows[0].count);
   return ok({
     items: rows.map(o => {
+      if (o.from_kind === 'makon') {
+        const lc = listingContacts.get(Number(o.listing_id));
+        return {
+          id: o.id, request_id: o.request_id, from_kind: o.from_kind, status: o.status, message: o.message, created_at: o.created_at,
+          listing_id: o.listing_id === null ? null : Number(o.listing_id), listing: o.listing_snapshot, score: o.score,
+          from: { name: 'Makon', agency: null, rating: null, verified: true },
+          contact: o.status === 'open' && lc ? { telegram: lc.telegram ? '@' + String(lc.telegram).replace(/^@/, '') : null, phone: lc.phone ?? null, name: lc.name ?? null } : null,
+        };
+      }
       const p = people.get(o.from_account_id) ?? {};
       return {
         id: o.id, request_id: o.request_id, from_kind: o.from_kind, status: o.status, message: o.message, created_at: o.created_at,
@@ -196,12 +217,17 @@ r.post('/v1/me/offers/:id/respond', async c => {
   only(b, ['decision']);
   const decision = oneOf(b, 'decision', ['interested', 'decline'] as const)!;
   return tx(pool, async db => {
-    const o = (await db.query(`SELECT o.id, o.status, o.from_account_id, o.listing_snapshot, r.account_id FROM radar.offer o JOIN radar.request r ON r.id = o.request_id WHERE o.id = $1 FOR UPDATE OF o`, [id])).rows[0];
+    const o = (await db.query(`SELECT o.id, o.status, o.from_account_id, o.from_kind, o.listing_id, o.listing_snapshot, r.account_id FROM radar.offer o JOIN radar.request r ON r.id = o.request_id WHERE o.id = $1 FOR UPDATE OF o`, [id])).rows[0];
     if (!o || o.account_id !== who) throw new Fail('NOT_FOUND');
     if (!['new', 'seen'].includes(o.status)) throw new Fail('CONFLICT');
     const status = decision === 'interested' ? 'open' : 'declined';
     await db.query(`UPDATE radar.offer SET status = $2, updated_at = now() WHERE id = $1`, [id, status]);
-    if (status === 'open') await enqueue(db, S, 'notify.offer_accepted', { account_id: o.from_account_id, offer_id: id, listing: o.listing_snapshot });
+    // Makon's own offer: «Интересно» opens the listing's contact (recorded like a contact opening in the app)
+    if (status === 'open' && o.from_kind === 'makon') {
+      await listingContactMap(who, o.listing_id === null ? [] : [Number(o.listing_id)], true);
+      return ok({ id, status });
+    }
+    if (status === 'open' && o.from_account_id) await enqueue(db, S, 'notify.offer_accepted', { account_id: o.from_account_id, offer_id: id, listing: o.listing_snapshot });
     return ok({ id, status });
   });
 });
@@ -300,12 +326,12 @@ r.get('/v1/admin/requests/:id', async c => {
   if (!x) throw new Fail('NOT_FOUND');
   const offers = (await pool.query(`SELECT * FROM radar.offer WHERE request_id = $1 ORDER BY created_at DESC`, [id])).rows;
   const matches = (await pool.query(`SELECT listing_id, snapshot, created_at, notified_at, seen_at FROM radar.match WHERE request_id = $1 ORDER BY created_at DESC LIMIT 50`, [id])).rows;
-  const people = await lookupAccounts([x.account_id, ...offers.map(o => o.from_account_id)]);
+  const people = await lookupAccounts([x.account_id, ...offers.map(o => o.from_account_id).filter(Boolean)]);
   const name = (aid: string) => { const p = people.get(aid); return p ? [p.first_name, p.last_name].filter(Boolean).join(' ') : null; };
   return ok({
     ...view(x), account_id: x.account_id, client_name: name(x.account_id), close_reason: x.close_reason,
     quota: await quotaUsage(id),
-    offers: offers.map(o => ({ ...o, listing_id: o.listing_id === null ? null : Number(o.listing_id), from_name: name(o.from_account_id) })),
+    offers: offers.map(o => ({ ...o, listing_id: o.listing_id === null ? null : Number(o.listing_id), from_name: o.from_kind === 'makon' ? 'Makon (авто)' : name(o.from_account_id) })),
     matches: matches.map(m => ({ ...m, listing_id: Number(m.listing_id) })),
   });
 });
@@ -329,6 +355,7 @@ r.get('/v1/admin/radar/stats', async c => {
       (SELECT count(DISTINCT account_id) FROM radar.request WHERE status = 'active')::int AS subscribers,
       (SELECT count(*) FROM radar.match WHERE created_at > now() - interval '1 day')::int AS matches_24h,
       (SELECT count(*) FROM radar.offer WHERE created_at > now() - interval '1 day')::int AS offers_24h,
+      (SELECT count(*) FROM radar.offer WHERE from_kind = 'makon' AND created_at > now() - interval '1 day')::int AS auto_offers_24h,
       (SELECT count(*) FROM radar.offer WHERE status = 'open' AND updated_at > now() - interval '7 days')::int AS contacts_opened_7d,
       (SELECT count(*) FROM radar.request WHERE close_reason = 'found_here')::int AS found_here,
       (SELECT count(*) FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at > now() - interval '1 day')::int AS sent_24h,
