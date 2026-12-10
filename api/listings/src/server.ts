@@ -280,7 +280,7 @@ r.get('/v1/admin/listings', async c => {
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
-  const rows = (await pool.query(`SELECT ${CARD_COLS}, l.views, l.hidden_reason, d.name_ru AS district_name, left(coalesce(l.description, ''), 200) AS text_preview,
+  const rows = (await pool.query(`SELECT ${CARD_COLS}, l.views, l.hidden_reason, l.review_reasons, d.name_ru AS district_name, left(coalesce(l.description, ''), 200) AS text_preview,
       (SELECT count(*) FROM listings.report rp WHERE rp.listing_id = l.id AND rp.status = 'open')::int AS open_reports
     FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
     WHERE ${where.join(' AND ')} ORDER BY l.first_seen_at DESC, l.id DESC LIMIT $${args.length - 1} OFFSET $${args.length}`, args)).rows;
