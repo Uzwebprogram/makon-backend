@@ -24,13 +24,13 @@ import time
 import urllib.error
 
 from .. import clients as default_clients
-from . import birbir, hata, johny, joymee, myijara, olx, realt24, realting, uybor, uysot
+from . import birbir, hata, johny, joymee, myijara, olx, realt24, realting, recheck, uybor, uysot
 from .common import parse_time
 from .http import Fetcher, FetchError
 
 log = logging.getLogger("parsers")
 SITES = {"olx": olx, "joymee": joymee, "johny": johny, "uybor": uybor, "realt24": realt24, "myijara": myijara,
-         "realting": realting, "uysot": uysot, "hata": hata, "birbir": birbir}
+         "realting": realting, "uysot": uysot, "hata": hata, "birbir": birbir, "recheck": recheck}
 TICK_SECONDS = int(os.environ.get("PARSER_TICK_SECONDS", "20"))
 FLUSH_EVERY = 20
 OVERLAP = dt.timedelta(minutes=30)  # re-check a little before the cursor: ads may appear with a delay
@@ -42,6 +42,8 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
     site = SITES[p["site"]]
     if getattr(site, "KIND", "listings") == "complexes":
         return run_complexes(p, site, clients, fetcher)
+    if getattr(site, "KIND", "listings") == "recheck":
+        return recheck.run_recheck(p, clients, fetcher)
     cfg = p.get("config") or {}
     run_id = clients.start_parser_run(p["id"])["id"]
     state = dict(p.get("state") or {})
@@ -217,7 +219,11 @@ def tick(clients=default_clients) -> None:
         log.warning("cannot list parsers: %s", err)
         return
     for p in items:
-        if p["site"] not in SITES or not p.get("due") or p.get("running"):
+        if p["site"] not in SITES or p.get("running"):
+            continue
+        site = SITES[p["site"]]
+        # the nightly check keeps its own clock (a night hour in Tashkent), not the plain interval
+        if not (site.due(p) if hasattr(site, "due") else p.get("due")):
             continue
         try:
             run_parser(p, clients)

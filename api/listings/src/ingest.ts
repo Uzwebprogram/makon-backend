@@ -39,13 +39,14 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
   const existing = (await db.query(`SELECT listing_id FROM listings.post WHERE channel = $1 AND message_id = $2`, [x.channel, x.message_id])).rows[0];
   if (existing) {
     const id = Number(existing.listing_id);
-    await db.query(`UPDATE listings.post SET text = $3, price_usd = $4, url = coalesce($5, url) WHERE channel = $1 AND message_id = $2`,
+    await db.query(`UPDATE listings.post SET text = $3, price_usd = $4, url = coalesce($5, url), gone_at = NULL WHERE channel = $1 AND message_id = $2`,
       [x.channel, x.message_id, x.text, x.price_usd, x.url ?? null]);
     if (src !== 'telegram') {
       // A site ad seen again: it is still online, so refresh the price, photos and "last seen".
       await db.query(`UPDATE listings.listing SET price_usd = $2, last_seen_at = greatest(last_seen_at, $3::timestamptz, now()), updated_at = now(),
         photos = CASE WHEN cardinality(photos) = 0 THEN $4 ELSE photos END, lat = coalesce(lat, $5), lng = coalesce(lng, $6),
-        status = CASE WHEN status = 'archived' THEN 'active' ELSE status END WHERE id = $1`,
+        hidden_reason = CASE WHEN status = 'archived' AND hidden_reason = 'source_removed' THEN NULL ELSE hidden_reason END,
+        status = CASE WHEN status = 'archived' AND hidden_reason IS DISTINCT FROM 'rented' THEN 'active' ELSE status END WHERE id = $1`,
         [id, x.price_usd, x.posted_at, x.photos, x.lat ?? null, x.lng ?? null]);
       await recompute(db, id);
     }

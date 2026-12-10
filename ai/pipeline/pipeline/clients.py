@@ -75,6 +75,15 @@ def import_complexes(items: list[dict]) -> dict:
     return call(LISTINGS_URL, "/internal/v1/complexes/import", {"items": items}, timeout=30)
 
 
+def recheck_listings(after: int, limit: int = 200) -> list[dict]:
+    """Collected listings still in the catalogue, with every post they came from (nightly check)."""
+    return call(LISTINGS_URL, f"/internal/v1/recheck/listings?after={int(after)}&limit={int(limit)}", timeout=30)["items"]
+
+
+def recheck_gone(listing_id: int, posts: list[dict]) -> dict:
+    return call(LISTINGS_URL, "/internal/v1/recheck/gone", {"listing_id": listing_id, "posts": posts}, timeout=20)
+
+
 def error_text(err: Exception) -> str:
     """Readable reason from a failed internal call (the service's error code and field)."""
     if isinstance(err, urllib.error.HTTPError):

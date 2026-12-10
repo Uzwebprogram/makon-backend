@@ -11,6 +11,7 @@ import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str,
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { applyPriceCheck, registerPriceCheck } from './pricecheck.ts';
 import { registerComplexes } from './complexes.ts';
+import { registerRecheck } from './recheck.ts';
 import { getSettings, queueCandidate, registerSelection } from './selection.ts';
 import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
@@ -264,6 +265,7 @@ r.get('/v1/admin/listings', async c => {
   if (q) /^\d+$/.test(q) ? add('l.id = $?::bigint', q) : add(`(l.description ILIKE '%' || $? || '%' OR l.landmark ILIKE '%' || $? || '%')`, q);
   const status = qOne(c.query, 'status', ['active', 'hidden', 'archived'] as const);
   if (status) add('l.status = $?', status);
+  else if (!(q && /^\d+$/.test(q))) where.push(`l.status <> 'archived'`); // archived listings live in their own «Архив» tab
   const district = qInt(c.query, 'district_id', 1, 1000);
   if (district) add('l.district_id = $?', district);
   const kind = qOne(c.query, 'owner_kind', OWNER_KINDS);
@@ -285,8 +287,9 @@ r.get('/v1/admin/listings', async c => {
     FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
     WHERE ${where.join(' AND ')} ORDER BY l.first_seen_at DESC, l.id DESC LIMIT $${args.length - 1} OFFSET $${args.length}`, args)).rows;
   const total = Number((await pool.query(`SELECT count(*) FROM listings.listing l WHERE ${where.join(' AND ')}`, totalArgs)).rows[0].count);
-  const pricePending = Number((await pool.query(`SELECT count(*) FROM listings.listing WHERE price_check = 'pending'`)).rows[0].count);
-  return ok(page(rows.map(x => ({ ...x, id: Number(x.id), area: x.area === null ? null : Number(x.area) })), limit, offset, { total, price_pending: pricePending }));
+  const counts = (await pool.query(`SELECT count(*) FILTER (WHERE price_check = 'pending')::int AS price_pending,
+      count(*) FILTER (WHERE status = 'archived')::int AS archived FROM listings.listing`)).rows[0];
+  return ok(page(rows.map(x => ({ ...x, id: Number(x.id), area: x.area === null ? null : Number(x.area) })), limit, offset, { total, price_pending: counts.price_pending, archived: counts.archived }));
 });
 
 r.get('/v1/admin/listings/:id', async c => {
@@ -545,6 +548,7 @@ r.get('/v1/admin/export/listings.csv', async c => {
 registerComplexes(r, pool);
 registerAgents(r, pool);
 registerPriceCheck(r, pool);
+registerRecheck(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
 // cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id
