@@ -116,16 +116,19 @@ r.patch('/v1/me/requests/:id', async c => {
   const id = uuidParam(c.params.id);
   const cur = await ownRequest(who, id);
   if (cur.status === 'closed') throw new Fail('CONFLICT');
-  const x = requestInput(await c.json(), true);
+  const body = await c.json();
+  const x = requestInput(body, true);
+  /** A key sent as null clears that field (the manual form can remove a budget, move-in date or household). */
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(body, k);
   if (x.status === 'active' && cur.status !== 'active') {
     const n = Number((await pool.query(`SELECT count(*) FROM radar.request WHERE account_id = $1 AND status = 'active'`, [who])).rows[0].count);
     if (n >= MAX_ACTIVE) throw new Fail('REQUEST_LIMIT_REACHED', { max: MAX_ACTIVE });
   }
   await pool.query(`UPDATE radar.request SET district_ids = coalesce($2, district_ids), rooms = coalesce($3, rooms), price_min = CASE WHEN $11 THEN $4 ELSE price_min END,
-      price_max = CASE WHEN $12 THEN $5 ELSE price_max END, move_in = coalesce($6::date, move_in), household = coalesce($7, household),
+      price_max = CASE WHEN $12 THEN $5 ELSE price_max END, move_in = CASE WHEN $13 THEN $6::date ELSE move_in END, household = CASE WHEN $14 THEN $7 ELSE household END,
       owners_only = coalesce($8, owners_only), raw_text = coalesce($9, raw_text), status = coalesce($10, status), updated_at = now() WHERE id = $1`,
     [id, x.district_ids ?? null, x.rooms ?? null, x.price_min ?? null, x.price_max ?? null, x.move_in ?? null, x.household ?? null,
-      x.show_realtors === undefined ? null : !x.show_realtors, x.raw_text ?? null, x.status ?? null, x.price_min !== undefined, x.price_max !== undefined]);
+      x.show_realtors === undefined ? null : !x.show_realtors, x.raw_text ?? null, x.status ?? null, has('price_min'), has('price_max'), has('move_in'), has('household')]);
   return ok(view(await ownRequest(who, id)));
 });
 r.post('/v1/me/requests/:id/close', async c => {
