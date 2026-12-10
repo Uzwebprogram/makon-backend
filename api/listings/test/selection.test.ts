@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sameFlat, scoreCandidate, type Settings } from '../src/selection.ts';
+import { scoreCandidate, type Settings } from '../src/selection.ts';
 
 const S: Settings = { enabled: true, min_score: 45, max_over_pct: 25, max_under_pct: 55, min_photos: 1 };
 const now = new Date('2026-12-09T12:00:00Z');
@@ -26,13 +26,4 @@ test('thin market is neutral, views add up to 10', () => {
   assert.equal(thin.delta, null);
   const seen = scoreCandidate({ ...base, views: 200 }, null, S, now);
   assert.equal(seen.score - thin.score, 5);
-});
-
-test('sameFlat: phone or close price, with matching rooms/district/area/floor', () => {
-  const a = { rooms: 2, district_id: 5, area: 60, floor: 3, price_usd: 500, phone_hash: 'x' };
-  assert.ok(sameFlat(a, { ...a, area: 62, price_usd: 540 }));
-  assert.ok(sameFlat(a, { ...a, price_usd: 900 }));
-  assert.ok(!sameFlat(a, { ...a, price_usd: 900, phone_hash: 'y' }));
-  assert.ok(!sameFlat(a, { ...a, floor: 4 }));
-  assert.ok(!sameFlat(a, { ...a, district_id: null }));
 });

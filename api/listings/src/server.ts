@@ -1,3 +1,4 @@
+import { SOURCES } from '../../lib/sources.ts';
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
 import { clientPhoto } from '../../lib/imgtoken.ts';
@@ -240,7 +241,7 @@ r.get('/v1/admin/listings', async c => {
   const moderation = qOne(c.query, 'moderation', ['pending', 'approved', 'rejected'] as const);
   if (moderation) add('l.moderation = $?', moderation);
   if (c.query.get('own') === '1') where.push('l.author_id IS NOT NULL');
-  const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee', 'johny'] as const);
+  const source = qOne(c.query, 'source', SOURCES);
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
@@ -508,7 +509,6 @@ registerMine(r, pool, { card, accountsUrl, internalToken });
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
 // ---- internal -------------------------------------------------------------------------------
-const SOURCES = ['telegram', 'olx', 'joymee', 'johny'] as const;
 r.post('/internal/v1/ingest', async c => {
   const b = await c.json();
   const x: IngestInput = {

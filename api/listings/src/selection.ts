@@ -2,6 +2,8 @@ import type { Pool, PoolClient } from 'pg';
 import { Fail } from '../../lib/errors.ts';
 import { audit, ok, page, paging, staff, tx, type Router } from '../../lib/http.ts';
 import { bool, idParam, int, only, qOne } from '../../lib/valid.ts';
+import { LISTING_SITES, type ListingSite } from '../../lib/sources.ts';
+import { bestMatch, DUP, simhash, type FlatKey } from './dedup.ts';
 import { ingest, phoneHash, type IngestInput } from './ingest.ts';
 
 /**
@@ -11,15 +13,16 @@ import { ingest, phoneHash, type IngestInput } from './ingest.ts';
  *     same rooms in the same district, from all sites together (city-wide by rooms when the district is thin);
  *  2. scores it 0–100: price vs market (40), completeness: photos, phone, point, area, floor (40),
  *     views on the site (10, neutral when the site shows none), freshness (5), posted by the owner (5);
- *  3. goes from the best score down: a flat already in the catalogue or already taken in this pass is a
- *     duplicate (only its ad id is kept, no data); too expensive, suspiciously cheap, without photos or below
- *     the minimum score is rejected (kept 14 days, looked at again when its price changes); the rest is
+ *  3. goes from the best score down and compares each ad with the catalogue and with what is already taken
+ *     (see dedup.ts): a sure duplicate keeps only its ad id, no data; a likely one becomes a 'suspect' that
+ *     waits for staff ("Это дубль" / "Разные квартиры"); too expensive, suspiciously cheap, without photos or
+ *     below the minimum score is rejected (kept 14 days, looked at again when its price changes); the rest is
  *     published through the normal ingest.
  */
 const S = 'listings';
 const VIEW = ['ANALYST', 'MODERATOR'];
-const SITES = ['olx', 'joymee', 'johny'] as const;
-type Site = typeof SITES[number];
+const SITES = LISTING_SITES;
+type Site = ListingSite;
 type Db = Pool | PoolClient;
 
 export type Settings = { enabled: boolean; min_score: number; max_over_pct: number; max_under_pct: number; min_photos: number };
@@ -69,40 +72,65 @@ export async function queueCandidate(db: PoolClient, x: IngestInput, views: numb
       [src, x.message_id, views, x.price_usd]);
     return { ...(await ingest(db, x)), queued: false };
   }
-  await db.query(`INSERT INTO listings.candidate (source, message_id, url, payload, views, rooms, district_id, area, floor, price_usd, phone_hash, photos, owner_kind, posted_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+  await db.query(`INSERT INTO listings.candidate (source, message_id, url, payload, views, rooms, district_id, area, floor, price_usd, phone_hash, photos, owner_kind, posted_at,
+      floors, lat, lng, text_hash)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
     ON CONFLICT (source, message_id) DO UPDATE SET
       views = coalesce(EXCLUDED.views, candidate.views), price_usd = EXCLUDED.price_usd, updated_at = now(),
       -- a duplicate keeps no data; a rejected ad is looked at again when its price changes
       payload = CASE WHEN candidate.status = 'duplicate' THEN NULL ELSE EXCLUDED.payload END,
       url = CASE WHEN candidate.status = 'duplicate' THEN NULL ELSE EXCLUDED.url END,
-      photos = EXCLUDED.photos, posted_at = EXCLUDED.posted_at,
+      photos = EXCLUDED.photos, posted_at = EXCLUDED.posted_at, text_hash = coalesce(EXCLUDED.text_hash, candidate.text_hash),
       status = CASE WHEN candidate.status = 'rejected' AND candidate.price_usd IS DISTINCT FROM EXCLUDED.price_usd THEN 'pending' ELSE candidate.status END`,
     [src, x.message_id, x.url ?? null, JSON.stringify(x), views, x.rooms, x.district_id, x.area, x.floor, x.price_usd, phoneHash(x.phone),
-      x.photos.length, x.owner_kind, x.posted_at]);
+      x.photos.length, x.owner_kind, x.posted_at, x.floors ?? null, x.lat ?? null, x.lng ?? null, simhash(x.description || x.text)?.toString() ?? null]);
   return { listing_id: null, outcome: 'queued' as const, duplicate_of: null, queued: true };
 }
 
-type Cand = {
-  id: number; source: Site; message_id: number; payload: IngestInput; views: number | null; rooms: number; district_id: number | null;
-  area: number | null; floor: number | null; price_usd: number; phone_hash: string | null; photos: number; owner_kind: string | null; posted_at: string | null;
+type Cand = FlatKey & {
+  id: number; source: Site; message_id: number; payload: IngestInput; views: number | null; rooms: number; price_usd: number;
+  photos: number; owner_kind: string | null; posted_at: string | null; dup_cleared: boolean;
 };
-type Kept = { id: number | null; listing_id: number | null; rooms: number; district_id: number | null; area: number | null; floor: number | null; price_usd: number; phone_hash: string | null };
+type Kept = FlatKey & { id: number | null; listing_id: number | null };
 
-/** Same flat: same rooms and district, area within 3 m² and same floor when both known, and same phone or price within 10 %. */
-export function sameFlat(a: Omit<Kept, 'id' | 'listing_id'>, b: Omit<Kept, 'id' | 'listing_id'>): boolean {
-  if (a.rooms !== b.rooms || a.district_id === null || a.district_id !== b.district_id) return false;
-  if (a.area !== null && b.area !== null && Math.abs(Number(a.area) - Number(b.area)) > 3) return false;
-  if (a.floor !== null && b.floor !== null && a.floor !== b.floor) return false;
-  if (a.phone_hash && b.phone_hash && a.phone_hash === b.phone_hash) return true;
-  return Math.abs(a.price_usd - b.price_usd) <= Math.max(a.price_usd, b.price_usd) * 0.1;
+const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+const big = (v: unknown) => (v === null || v === undefined ? null : BigInt(v as string));
+/** A candidate row as a comparable flat. */
+export const candKey = (r: Record<string, any>): FlatKey => ({
+  rooms: r.rooms, district_id: r.district_id, area: num(r.area), floor: r.floor, floors: r.floors, price_usd: r.price_usd,
+  phone_hash: r.phone_hash, lat: num(r.lat), lng: num(r.lng), text_hash: big(r.text_hash), source: r.source,
+});
+/** A catalogue flat: its text is hashed here, its source is the catalogue (it may be from Telegram or any site). */
+const listingKey = (r: Record<string, any>): Kept => ({
+  id: null, listing_id: Number(r.id), rooms: r.rooms, district_id: r.district_id, area: num(r.area), floor: r.floor, floors: r.floors,
+  price_usd: r.price_usd, phone_hash: r.phone_hash, lat: num(r.lat), lng: num(r.lng), text_hash: simhash(r.description), source: 'catalogue',
+});
+
+/** Catalogue flats that could be the same flat as c (loose SQL pre-filter; dupScore decides). */
+async function catalogueNear(db: Db, c: FlatKey): Promise<Kept[]> {
+  const rows = (await db.query(`SELECT id, rooms, district_id, area, floor, floors, price_usd, phone_hash, lat, lng, description FROM listings.listing
+      WHERE status = 'active' AND rooms = $1 AND (district_id = $2 OR $2::smallint IS NULL OR district_id IS NULL OR phone_hash = $5)
+        AND ($3::numeric IS NULL OR area IS NULL OR abs(area - $3) <= $4) AND ($6::smallint IS NULL OR floor IS NULL OR floor = $6)
+      ORDER BY (phone_hash = $5) DESC NULLS LAST, last_seen_at DESC LIMIT 40`,
+    [c.rooms, c.district_id, c.area, DUP.maxAreaDiff, c.phone_hash, c.floor])).rows;
+  return rows.map(listingKey);
 }
 
-export async function runSelection(db: PoolClient): Promise<{ published: number; duplicates: number; rejected: number; pending: number }> {
+async function markDuplicate(db: Db, c: { id: number; source: string }, dupOf: Kept, score: number | null, dupScoreV: number, reasons: string[]) {
+  const reason = dupOf.listing_id ? `дубль объявления #${dupOf.listing_id}` : 'дубль другого объявления';
+  await db.query(`UPDATE listings.candidate SET status = 'duplicate', payload = NULL, url = NULL, phone_hash = NULL, score = coalesce($2, score), reason = $3,
+      dup_of = $4, listing_id = $5, dup_score = $6, dup_reasons = $7, decided_at = now(), updated_at = now() WHERE id = $1`,
+    [c.id, score, reason, dupOf.id, dupOf.listing_id, Math.round(dupScoreV * 100), reasons]);
+  await db.query(`UPDATE listings.candidate SET dup_count = dup_count + 1,
+      dup_sources = CASE WHEN $1::text = ANY(dup_sources) THEN dup_sources ELSE array_append(dup_sources, $1::text) END
+    WHERE ($2::bigint IS NOT NULL AND id = $2) OR ($2::bigint IS NULL AND listing_id = $3 AND status = 'published')`, [c.source, dupOf.id, dupOf.listing_id]);
+}
+
+export async function runSelection(db: PoolClient): Promise<{ published: number; duplicates: number; rejected: number; suspects: number; pending: number }> {
   const s = await getSettings(db);
   const pending = (await db.query(`SELECT * FROM listings.candidate WHERE status = 'pending' AND payload IS NOT NULL ORDER BY id FOR UPDATE SKIP LOCKED`)).rows
-    .map(r => ({ ...r, id: Number(r.id), message_id: Number(r.message_id), area: r.area === null ? null : Number(r.area) })) as Cand[];
-  const out = { published: 0, duplicates: 0, rejected: 0, pending: 0 };
+    .map(r => ({ ...r, ...candKey(r), id: Number(r.id), message_id: Number(r.message_id) })) as Cand[];
+  const out = { published: 0, duplicates: 0, rejected: 0, suspects: 0, pending: 0 };
   if (!pending.length) return out;
 
   // market: active catalogue + waiting candidates, all sites together
@@ -130,41 +158,39 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
   })).sort((a, b) => b.sc.score - a.sc.score || a.c.id - b.c.id);
 
   // flats already taken: published or rejected candidates (kept data) — the catalogue is checked per ad below
-  const kept: Kept[] = (await db.query(`SELECT id, listing_id, rooms, district_id, area, floor, price_usd, phone_hash FROM listings.candidate
-      WHERE status IN ('published', 'rejected') AND payload IS NOT NULL AND updated_at > now() - interval '60 days'`)).rows
-    .map(r => ({ ...r, id: Number(r.id), listing_id: r.listing_id === null ? null : Number(r.listing_id), area: r.area === null ? null : Number(r.area) }));
+  const kept: Kept[] = (await db.query(`SELECT id, listing_id, source, rooms, district_id, area, floor, floors, price_usd, phone_hash, lat, lng, text_hash
+      FROM listings.candidate WHERE status IN ('published', 'rejected') AND payload IS NOT NULL AND updated_at > now() - interval '60 days'`)).rows
+    .map(r => ({ ...candKey(r), id: Number(r.id), listing_id: num(r.listing_id) }));
+  const keep = (c: Cand, listing_id: number | null) => kept.push({ ...c, id: c.id, listing_id });
 
   for (const { c, sc } of scored) {
-    let dupOf: Kept | undefined = kept.find(k => sameFlat(k, c));
-    if (!dupOf && c.district_id !== null) {
-      const l = (await db.query(`SELECT id, rooms, district_id, area, floor, price_usd, phone_hash FROM listings.listing
-          WHERE status = 'active' AND rooms = $1 AND district_id = $2 AND ($3::numeric IS NULL OR area IS NULL OR abs(area - $3) <= 3)
-            AND ($4::smallint IS NULL OR floor IS NULL OR floor = $4) AND (phone_hash = $5 OR abs(price_usd - $6) <= $6 * 0.1)
-          ORDER BY (phone_hash = $5) DESC NULLS LAST, last_seen_at DESC LIMIT 1`,
-        [c.rooms, c.district_id, c.area, c.floor, c.phone_hash, c.price_usd])).rows[0];
-      if (l) dupOf = { id: null, listing_id: Number(l.id), rooms: l.rooms, district_id: l.district_id, area: l.area === null ? null : Number(l.area), floor: l.floor, price_usd: l.price_usd, phone_hash: l.phone_hash };
-    }
-    if (dupOf) {
-      const reason = dupOf.listing_id ? `дубль объявления #${dupOf.listing_id}` : 'дубль другого объявления';
-      await db.query(`UPDATE listings.candidate SET status = 'duplicate', payload = NULL, url = NULL, phone_hash = NULL, score = $2, reason = $3,
-          dup_of = $4, listing_id = $5, decided_at = now(), updated_at = now() WHERE id = $1`, [c.id, sc.score, reason, dupOf.id, dupOf.listing_id]);
-      await db.query(`UPDATE listings.candidate SET dup_count = dup_count + 1,
-          dup_sources = CASE WHEN $1::text = ANY(dup_sources) THEN dup_sources ELSE array_append(dup_sources, $1::text) END
-        WHERE ($2::bigint IS NOT NULL AND id = $2) OR ($2::bigint IS NULL AND listing_id = $3 AND status = 'published')`, [c.source, dupOf.id, dupOf.listing_id]);
-      out.duplicates++;
-      continue;
+    if (!c.dup_cleared) {
+      // the catalogue first (a published copy of a taken candidate is there too), then what this and earlier passes took
+      const m = bestMatch(c, [...await catalogueNear(db, c), ...kept]);
+      if (m && m.score >= DUP.duplicate) {
+        await markDuplicate(db, c, m.match, sc.score, m.score, m.reasons);
+        out.duplicates++;
+        continue;
+      }
+      if (m) {
+        await db.query(`UPDATE listings.candidate SET status = 'suspect', score = $2, delta_pct = $3, market_usd = $4, reason = 'похоже на другое объявление',
+            dup_of = $5, listing_id = $6, dup_score = $7, dup_reasons = $8, decided_at = now(), updated_at = now() WHERE id = $1`,
+          [c.id, sc.score, sc.delta, sc.market, m.match.id, m.match.listing_id, Math.round(m.score * 100), m.reasons]);
+        out.suspects++;
+        continue;
+      }
     }
     if (sc.reason) {
       await db.query(`UPDATE listings.candidate SET status = 'rejected', score = $2, delta_pct = $3, market_usd = $4, reason = $5, decided_at = now(), updated_at = now() WHERE id = $1`,
         [c.id, sc.score, sc.delta, sc.market, sc.reason]);
-      kept.push({ id: c.id, listing_id: null, rooms: c.rooms, district_id: c.district_id, area: c.area, floor: c.floor, price_usd: c.price_usd, phone_hash: c.phone_hash });
+      keep(c, null);
       out.rejected++;
       continue;
     }
     const res = await ingest(db, c.payload);
     await db.query(`UPDATE listings.candidate SET status = 'published', score = $2, delta_pct = $3, market_usd = $4, reason = NULL, listing_id = $5, decided_at = now(), updated_at = now() WHERE id = $1`,
       [c.id, sc.score, sc.delta, sc.market, res.listing_id]);
-    kept.push({ id: c.id, listing_id: res.listing_id, rooms: c.rooms, district_id: c.district_id, area: c.area, floor: c.floor, price_usd: c.price_usd, phone_hash: c.phone_hash });
+    keep(c, res.listing_id);
     out.published++;
   }
   await db.query(`DELETE FROM listings.candidate WHERE (status = 'rejected' AND updated_at < now() - interval '14 days') OR (status = 'duplicate' AND updated_at < now() - interval '60 days')`);
@@ -172,7 +198,7 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
 }
 
 const CAND_COLS = `c.id, c.source, c.message_id, c.url, c.status, c.score, c.delta_pct, c.market_usd, c.reason, c.price_usd, c.rooms, c.district_id, d.name_ru AS district_name,
-  c.area, c.floor, c.photos, c.views, c.owner_kind, c.dup_count, c.dup_sources, c.listing_id, c.dup_of, c.posted_at, c.decided_at, c.created_at,
+  c.area, c.floor, c.floors, c.photos, c.views, c.dup_score, c.dup_reasons, c.owner_kind, c.dup_count, c.dup_sources, c.listing_id, c.dup_of, c.posted_at, c.decided_at, c.created_at,
   c.payload->'photos'->>0 AS photo, left(c.payload->>'description', 160) AS snippet`;
 
 export function registerSelection(r: Router, pool: Pool) {
@@ -194,7 +220,7 @@ export function registerSelection(r: Router, pool: Pool) {
   r.get('/v1/admin/selection/candidates', async c => {
     staff(c.who, VIEW);
     const { limit, offset } = paging(c.query, 30, 100);
-    const status = qOne(c.query, 'status', ['pending', 'published', 'duplicate', 'rejected'] as const) ?? null;
+    const status = qOne(c.query, 'status', ['pending', 'published', 'duplicate', 'rejected', 'suspect'] as const) ?? null;
     const source = qOne(c.query, 'source', SITES) ?? null;
     const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, ${CAND_COLS} FROM listings.candidate c LEFT JOIN listings.district d ON d.id = c.district_id
       WHERE ($1::text IS NULL OR c.status = $1) AND ($2::text IS NULL OR c.source = $2)
@@ -248,6 +274,57 @@ export function registerSelection(r: Router, pool: Pool) {
       await db.query(`UPDATE listings.candidate SET status = 'published', listing_id = $2, reason = 'опубликовано вручную', decided_at = now(), updated_at = now() WHERE id = $1`, [id, res.listing_id]);
       await audit(db, S, c, 'selection.publish', 'candidate', id, { listing_id: res.listing_id });
       return ok({ id, listing_id: res.listing_id });
+    });
+  });
+
+  /** "Похожие": ads that look like another one, each with the ad (or catalogue flat) it was matched with. */
+  r.get('/v1/admin/selection/suspects', async c => {
+    staff(c.who, VIEW);
+    const { limit, offset } = paging(c.query, 20, 50);
+    const rows = (await pool.query(`SELECT count(*) OVER()::int AS _total, ${CAND_COLS} FROM listings.candidate c LEFT JOIN listings.district d ON d.id = c.district_id
+      WHERE c.status = 'suspect' ORDER BY c.dup_score DESC NULLS LAST, c.id DESC LIMIT $1 OFFSET $2`, [limit + 1, offset])).rows;
+    const pg = page(rows.map(n), limit, offset);
+    const candIds = pg.items.map(x => x.dup_of).filter((x): x is number => x !== null);
+    const listIds = pg.items.filter(x => x.dup_of === null && x.listing_id !== null).map(x => x.listing_id as number);
+    const cands = candIds.length ? (await pool.query(`SELECT ${CAND_COLS} FROM listings.candidate c LEFT JOIN listings.district d ON d.id = c.district_id
+      WHERE c.id = ANY($1::bigint[])`, [candIds])).rows.map(n) : [];
+    const lists = listIds.length ? (await pool.query(`SELECT l.id AS listing_id, l.status, l.price_usd, l.rooms, l.area, l.floor, l.floors, l.district_id,
+        d.name_ru AS district_name, l.photos[1] AS photo, left(l.description, 160) AS snippet, l.first_seen_at AS posted_at,
+        (SELECT array_agg(DISTINCT p.source) FROM listings.post p WHERE p.listing_id = l.id) AS sources
+      FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = ANY($1::bigint[])`, [listIds])).rows
+      .map(x => ({ ...x, listing_id: Number(x.listing_id), area: x.area === null ? null : Number(x.area) })) : [];
+    const items = pg.items.map(x => ({
+      ...x,
+      match: x.dup_of !== null ? { kind: 'candidate', ...cands.find(m => m.id === x.dup_of) }
+        : { kind: 'listing', ...lists.find(m => m.listing_id === x.listing_id) },
+    }));
+    return ok({ ...pg, items });
+  });
+
+  /** Staff decide on a suspect: the same flat (dropped as a duplicate) or a different one (goes on through selection). */
+  r.post('/v1/admin/selection/candidates/:id/resolve', async c => {
+    staff(c.who, ['MODERATOR']);
+    const id = idParam(c.params.id);
+    const b = await c.json();
+    only(b, ['same']);
+    const same = bool(b, 'same');
+    return tx(pool, async db => {
+      const row = (await db.query(`SELECT * FROM listings.candidate WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      if (!row) throw new Fail('NOT_FOUND');
+      if (row.status !== 'suspect') throw new Fail('CONFLICT');
+      let res: Record<string, unknown>;
+      if (same) {
+        const target: Kept = { ...candKey(row), id: row.dup_of === null ? null : Number(row.dup_of), listing_id: num(row.listing_id) };
+        await markDuplicate(db, { id, source: row.source }, target, null, (row.dup_score ?? 0) / 100, [...(row.dup_reasons ?? []), 'подтверждено вручную']);
+        res = { id, status: 'duplicate' };
+      } else {
+        await db.query(`UPDATE listings.candidate SET status = 'pending', dup_cleared = true, dup_of = NULL, listing_id = NULL, reason = NULL, updated_at = now() WHERE id = $1`, [id]);
+        const sel = await runSelection(db);
+        const now = (await db.query(`SELECT status, listing_id FROM listings.candidate WHERE id = $1`, [id])).rows[0];
+        res = { id, status: now?.status ?? 'pending', listing_id: num(now?.listing_id), selection: sel };
+      }
+      await audit(db, S, c, same ? 'selection.same' : 'selection.different', 'candidate', id, { dup_of: num(row.dup_of), listing_id: num(row.listing_id) });
+      return ok(res);
     });
   });
 

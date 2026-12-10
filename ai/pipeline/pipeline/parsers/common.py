@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import html
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -134,3 +135,78 @@ def parse_time(s: str | None) -> dt.datetime | None:
         return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+# ---- pieces shared by the HTML / sitemap parsers ----
+
+_SITEMAP_URL = re.compile(r"<url>\s*<loc>([^<]+)</loc>(.*?)</url>", re.S)
+_SITEMAP_INDEX = re.compile(r"<sitemap>\s*<loc>([^<]+)</loc>", re.S)
+_LASTMOD = re.compile(r"<lastmod>([^<]+)</lastmod>")
+_LD_JSON = re.compile(r'<script[^>]+type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
+_NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
+_OG = re.compile(r'<meta\s+property="og:([a-z:]+)"\s+content="([^"]*)"', re.I)
+TASHKENT_CITY = re.compile(r"(toshkent shahri|toshkent shahar|город ташкент|ташкент шаҳри|^ташкент$|^toshkent$|^tashkent$|tashkent city)", re.I)
+
+
+def sitemap_entries(xml: str) -> list[tuple[str, str]]:
+    """(url, lastmod) of a sitemap's <url> entries; lastmod is '' when missing."""
+    out = []
+    for loc, rest in _SITEMAP_URL.findall(xml):
+        m = _LASTMOD.search(rest)
+        out.append((html.unescape(loc.strip()), m.group(1).strip() if m else ""))
+    return out
+
+
+def sitemap_index(xml: str) -> list[str]:
+    return [html.unescape(x.strip()) for x in _SITEMAP_INDEX.findall(xml)]
+
+
+def json_ld(page: str) -> list[dict]:
+    """Every schema.org object of a page (JSON-LD), @graph lists flattened; broken blocks are skipped."""
+    out: list[dict] = []
+    for raw in _LD_JSON.findall(page):
+        try:
+            data = json.loads(raw.strip())
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        out.extend(x for x in items if isinstance(x, dict))
+    return out
+
+
+def next_data(page: str) -> dict | None:
+    """The props a Next.js (pages router) page was rendered with."""
+    m = _NEXT_DATA.search(page)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def og(page: str) -> dict[str, str]:
+    return {k.lower(): html.unescape(v) for k, v in _OG.findall(page)}
+
+
+def in_tashkent_city(*names: str | None) -> bool:
+    return any(n and TASHKENT_CITY.search(n.strip()) for n in names)
+
+
+def payload_base(site: str, host: str, ad_id, url: str, posted_at: str, title: str, desc: str, deal: str = "rent") -> dict:
+    text = f"{title}\n\n{desc}".strip()
+    posted_at = posted_at or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")  # sitemap without lastmod
+    return {"source": site, "channel": host, "message_id": int(ad_id), "url": url, "posted_at": posted_at, "deal": deal,
+            "text": text[:8000], "description": desc[:4000], "landmark": landmark_from_text(desc), "phone": phone_from_text(desc)}
+
+
+def finish(f: Found, payload: dict, text: str) -> Found:
+    """Drop empty values, keep a Tashkent-looking point only, and decide whether the ad is skipped."""
+    lat, lng = payload.get("lat"), payload.get("lng")
+    if not (isinstance(lat, (int, float)) and isinstance(lng, (int, float)) and 40.9 <= lat <= 41.6 and 68.9 <= lng <= 69.8):
+        payload.pop("lat", None)
+        payload.pop("lng", None)
+    payload["photos"] = [p for i, p in enumerate(payload.get("photos") or []) if p and p not in payload["photos"][:i]][:15]
+    f.payload = {k: v for k, v in payload.items() if v is not None}
+    f.skip = f.skip or check(f.payload, text)
+    return f
