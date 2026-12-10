@@ -453,6 +453,19 @@ r.get('/internal/v1/digests/:id', async (c: Ctx) => {
   const tgId = Number(c.query.get('telegram_id'));
   const row = (await pool.query(`UPDATE radar.digest SET opened_at = coalesce(opened_at, now()) WHERE id = $1 AND telegram_id = $2 RETURNING total, listings`, [id, tgId])).rows[0];
   if (!row) throw new Fail('NOT_FOUND');
+  // ?index=N: one flat of the digest («Смотреть» / «Следующая»), with all its photos from Listings
+  if (c.query.has('index')) {
+    const list = (row.listings ?? []) as { id: number }[];
+    const index = Math.max(0, Math.min(Number(c.query.get('index')) || 0, list.length - 1));
+    const base = list[index];
+    if (!base) throw new Fail('NOT_FOUND');
+    let photos: string[] = [];
+    try {
+      const res = await callService<{ items: { id: number; photos?: string[]; status?: string }[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, body: { ids: [base.id] } });
+      photos = (res.items[0]?.photos ?? []).filter(Boolean).slice(0, 10);
+    } catch { /* the digest's own first photo is enough */ }
+    return ok({ total: row.total, count: list.length, index, listing: { ...base, photos } });
+  }
   return ok({ total: row.total, listings: row.listings });
 });
 

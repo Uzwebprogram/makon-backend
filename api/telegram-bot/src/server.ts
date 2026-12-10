@@ -133,39 +133,53 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
   return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
 }
 
-/** "Смотреть": the digest's flats one by one, each a photo with its key facts and a button that opens it in the mini-app. */
-async function sendCards(chatId: number, lang: Lang, cards: Card[], total: number): Promise<void> {
-  for (const c of cards.slice(0, 10)) {
-    const reply_markup = { inline_keyboard: [[{ text: T.openListing[lang], web_app: { url: appUrl(`listing/${c.id}`) } }]] };
-    const files = new Map<string, Buffer>();
-    const photo = await photoInput(c, 'p0', files);
-    const res = photo
-      ? await tg('sendPhoto', { chat_id: chatId, photo, caption: cardText(c, lang), reply_markup }, files)
-      : await tg('sendMessage', { chat_id: chatId, text: cardText(c, lang), reply_markup });
+/**
+ * "Смотреть" / "Следующая": ONE flat of the digest at a time. All its photos as an album with the facts under
+ * the first photo, then a short message with «Открыть в Makon» and «Следующая» (albums cannot carry buttons).
+ * A flat with a single photo is one photo post with both buttons.
+ */
+async function sendOne(chatId: number, lang: Lang, digestId: string, c: Card & { photos?: string[] }, index: number, count: number, total: number): Promise<void> {
+  const open = [{ text: T.openListing[lang], web_app: { url: appUrl(`listing/${c.id}`) } }];
+  const rows: unknown[][] = [open];
+  if (index + 1 < count) rows.push([{ text: T.next[lang].replace('{i}', String(index + 2)).replace('{n}', String(count)), callback_data: `dn:${digestId}:${index + 1}` }]);
+  else if (total > count) rows.push([{ text: T.moreInApp[lang].replace('{n}', String(total - count)), web_app: { url: appUrl('radar') } }]);
+  const reply_markup = { inline_keyboard: rows };
+  const caption = cardText(c, lang);
+  const position = T.position[lang].replace('{i}', String(index + 1)).replace('{n}', String(count));
+  const paths = [...new Set([c.photo, ...(c.photos ?? [])].filter((p): p is string => Boolean(p)))].slice(0, 10);
+  const files = new Map<string, Buffer>();
+  const media = (await Promise.all(paths.map((p, i) => photoInput({ ...c, photo: p }, `p${i}`, files)))).map((m, i) => ({ m, p: paths[i] })).filter(x => x.m);
+  if (media.length >= 2) {
+    const res = await tg('sendMediaGroup', { chat_id: chatId, media: media.map((x, i) => ({ type: 'photo', media: x.m, ...(i === 0 ? { caption } : {}) })) }, files);
     if (res === 'blocked') return;
-    const id = photo && res ? lastFileId(res.result) : undefined;
-    if (id && c.photo) rememberFile(c.photo, id);
-    await sleep(400); // stay well under Telegram's per-chat limit
+    (res?.result ?? []).forEach((msg: any, i: number) => { const id = lastFileId(msg); if (id && media[i]) rememberFile(media[i].p, id); });
+    await sleep(300);
+    await tg('sendMessage', { chat_id: chatId, text: index + 1 < count ? position : `${position}. ${T.lastOne[lang]}`, reply_markup });
+    return;
   }
-  if (total > 10) await tg('sendMessage', { chat_id: chatId, text: T.moreInApp[lang].replace('{n}', String(total - 10)), reply_markup: appButton(lang, 'radar', T.openRadar[lang]) });
+  const res = media.length
+    ? await tg('sendPhoto', { chat_id: chatId, photo: media[0].m, caption: `${caption}\n\n${position}`, reply_markup }, files)
+    : await tg('sendMessage', { chat_id: chatId, text: `${caption}\n\n${position}`, reply_markup });
+  const id = media.length && res && res !== 'blocked' ? lastFileId(res.result) : undefined;
+  if (id) rememberFile(media[0].p, id);
 }
 
-// digest id + user -> time the button was last handled: a double tap must not send the flats twice
+// digest + user + position -> time the button was last handled: a double tap must not send the flat twice
 const opened = new Map<string, number>();
-async function onDigestButton(q: { id: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number } } }, digestId: string) {
-  const tapKey = `${digestId}:${q.from.id}`;
-  if (Date.now() - (opened.get(tapKey) ?? 0) < 60_000) { await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {}); return; }
+async function onDigestButton(q: { id: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number } } }, digestId: string, index = 0) {
+  const tapKey = `${digestId}:${q.from.id}:${index}`;
+  if (Date.now() - (opened.get(tapKey) ?? 0) < 30_000) { await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {}); return; }
   opened.set(tapKey, Date.now());
   if (opened.size > 5000) opened.delete(opened.keys().next().value!);
   const lang = langOf(q.from.language_code);
   const chatId = q.message?.chat?.id ?? q.from.id;
-  let data: { total: number; listings: Card[] } | null = null;
+  let data: { total: number; count: number; index: number; listing: Card & { photos?: string[] } } | null = null;
   try {
-    data = await callService(radarUrl, `/internal/v1/digests/${digestId}?telegram_id=${q.from.id}`, { token: internalToken });
+    data = await callService(radarUrl, `/internal/v1/digests/${digestId}?telegram_id=${q.from.id}&index=${index}`, { token: internalToken });
   } catch { data = null; }
   await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
-  if (!data?.listings?.length) { await tg('sendMessage', { chat_id: chatId, text: T.gone[lang], reply_markup: appButton(lang, 'radar', T.openRadar[lang]) }); return; }
-  await sendCards(chatId, lang, data.listings, data.total);
+  if (!data?.listing) { await tg('sendMessage', { chat_id: chatId, text: T.gone[lang], reply_markup: appButton(lang, 'radar', T.openRadar[lang]) }); return; }
+  await sendOne(chatId, lang, digestId, data.listing, data.index, Math.min(data.count, 10), data.total);
 }
 const langOf = (code: unknown): Lang => (code === 'uz' || code === 'en' ? code : 'ru');
 
@@ -207,10 +221,11 @@ r.post('/v1/telegram/webhook', async c => {
     await onLoginButton(cb, wl[1], wl[2] === 'n' ? null : Number(wl[2]));
     return ok({ ok: true });
   }
-  const dg = cb?.data ? /^dg:([0-9a-f-]{36})$/.exec(cb.data) : null;
+  // «Смотреть» (dg:<digest>) opens the first flat, «Следующая» (dn:<digest>:<n>) the next one
+  const dg = cb?.data ? /^(?:dg:([0-9a-f-]{36})|dn:([0-9a-f-]{36}):(\d{1,2}))$/.exec(cb.data) : null;
   if (cb && dg) {
-    // answer Telegram at once; the posts go out in the background (10 photos take a few seconds)
-    onDigestButton(cb, dg[1]).catch(err => log('warn', 'digest button failed', { error: String(err) }));
+    // answer Telegram at once; the album goes out in the background (photos take a few seconds)
+    onDigestButton(cb, dg[1] ?? dg[2], dg[3] ? Number(dg[3]) : 0).catch(err => log('warn', 'digest button failed', { error: String(err) }));
     return ok({ ok: true });
   }
   const msg = update.message as { chat?: { id: number }; text?: string; from?: { language_code?: string } } | undefined;
