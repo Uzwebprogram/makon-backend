@@ -25,3 +25,14 @@ test('own listings and registration routes need a client token', () => {
   assert.equal(findRoute('/v1/me/listings/12/confirm')?.auth, 'client');
   assert.equal(findRoute('/v1/admin/moderation')?.auth, 'staff');
 });
+
+test('cabinet sign-in is public, cabinet data needs a client token', () => {
+  for (const p of ['start', 'verify', 'poll', 'telegram', 'webapp', 'handoff', 'refresh', 'logout', 'config']) assert.equal(findRoute('/v1/auth/web/' + p)?.auth, 'none');
+  assert.equal(findRoute('/v1/auth/web/other'), undefined);
+  assert.equal(findRoute('/v1/me/sessions/0193')?.auth, 'client');
+  assert.equal(findRoute('/v1/me/web-handoff')?.upstream, 'accounts');
+  assert.equal(findRoute('/v1/me/agency/members')?.upstream, 'accounts');
+  assert.equal(findRoute('/v1/me/listings/stats')?.upstream, 'listings');
+  assert.equal(findRoute('/v1/agency/listings')?.auth, 'client');
+  assert.equal(findRoute('/v1/agency/stats')?.upstream, 'listings');
+});

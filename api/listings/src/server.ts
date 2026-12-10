@@ -14,6 +14,7 @@ import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
 import { FRESH_DAYS, registerMine, startStaleWorker } from './mine.ts';
+import { bump, registerCabinet } from './cabinet.ts';
 
 /**
  * Listings: the flat catalogue (feed, filters, card, price history, market price), favourites,
@@ -141,7 +142,10 @@ r.get('/v1/listings/:id', async c => {
   const own = Boolean(row?.author_id && row.author_id === c.who.accountId);
   // Hidden listings stay visible only to their author (preview while on moderation).
   if (!row || (row.status === 'hidden' && !own)) throw new Fail('NOT_FOUND');
-  if (!own) await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
+  if (!own) {
+    await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
+    if (row.author_id) await bump(pool, id, 'views');
+  }
   // Clients never see where a listing was collected from (channel, site, link): only dates and prices.
   const posts = (await pool.query(`SELECT posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC LIMIT 20`, [id])).rows;
   const fav = await favSet(c.who.accountId, [id]);
@@ -163,7 +167,8 @@ r.post('/v1/listings/:id/contact', async c => {
   const row = (await pool.query(`SELECT l.contact_phone, l.contact_tg, l.owner_kind, a.name AS agent_name, a.phone AS agent_phone, a.telegram AS agent_tg
     FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status = 'active'`, [id])).rows[0];
   if (!row) throw new Fail('NOT_FOUND');
-  await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  const fresh = await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  if (fresh.rowCount) await bump(pool, id, 'contacts');
   // Realtor listings go through our realtor; an owner's listing gives the owner's own contact.
   if (row.agent_name) return ok({ phone: row.agent_phone, telegram: row.agent_tg, owner_kind: row.owner_kind, name: row.agent_name });
   return ok({ phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind, name: null });
@@ -211,7 +216,8 @@ r.put('/v1/me/favorites/:id', async c => {
   const id = idParam(c.params.id);
   const exists = (await pool.query(`SELECT 1 FROM listings.listing WHERE id = $1 AND status = 'active'`, [id])).rowCount;
   if (!exists) throw new Fail('NOT_FOUND');
-  await pool.query(`INSERT INTO listings.favorite (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  const fresh = await pool.query(`INSERT INTO listings.favorite (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  if (fresh.rowCount) await bump(pool, id, 'favorites');
   return noContent();
 });
 r.delete('/v1/me/favorites/:id', async c => {
@@ -504,6 +510,7 @@ registerAgents(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
 registerMine(r, pool, { card, accountsUrl, internalToken });
+registerCabinet(r, pool, { card, accountsUrl, internalToken });
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 

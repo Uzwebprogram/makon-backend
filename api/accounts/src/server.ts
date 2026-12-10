@@ -10,6 +10,8 @@ import { normalizePhone, verifyContact, verifyInitData, type TelegramUser } from
 import { callService } from '../../lib/internal.ts';
 import { attribute, registerGrowth, startCampaignWorker } from './growth.ts';
 import { registerMoney, startExpiryWorker } from './money.ts';
+import { registerWeb } from './web.ts';
+import { registerAgency } from './agency.ts';
 
 /**
  * Accounts: Telegram sign-in for the mini-app (clients, owners, realtors), profiles, realtor
@@ -318,6 +320,24 @@ r.post('/internal/v1/accounts/lookup', async c => {
 
 registerGrowth(r, pool, { botUrl, internalToken, appLink });
 registerMoney(r, pool);
+
+// ---- кабинет риелтора/агентства (web) ----------------------------------------------------------
+const cabinetUrl = url('CABINET_URL', '');
+const telegramLoginClient = optional('TELEGRAM_LOGIN_CLIENT_ID');
+registerWeb(r, pool, {
+  privateKey, accessTtl: integer('WEB_ACCESS_TTL_SECONDS', 900, 60, 3600), sessionDays: integer('WEB_SESSION_DAYS', 30, 1, 180),
+  pepper: internalToken, botToken, botUrl, internalToken, initMaxAge, devLogin,
+  // Telegram Login: the id_token's audience is the bot's numeric id (the part of the token before ':')
+  // Telegram Login (@BotFather → Login Widget): Client ID and Secret; the id_token's audience is the bot's numeric id
+  telegramLogin: telegramLoginClient ? {
+    clientId: telegramLoginClient, clientSecret: optional('TELEGRAM_LOGIN_CLIENT_SECRET'),
+    audience: optional('TELEGRAM_LOGIN_AUDIENCE', botToken.split(':')[0] || telegramLoginClient),
+  } : null,
+  cabinetUrl,
+  botUsername: optional('TELEGRAM_BOT_USERNAME', /t\.me\/([A-Za-z0-9_]+)/.exec(appLink)?.[1] ?? ''),
+  loadAccount, me,
+});
+registerAgency(r, pool, { botUrl, internalToken, cabinetUrl });
 
 const server = serve({ port: integer('PORT', 3100, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
 const stopCampaigns = startCampaignWorker(pool, botUrl, internalToken);

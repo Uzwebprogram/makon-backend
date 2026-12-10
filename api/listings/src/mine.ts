@@ -60,7 +60,7 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
     const rows = (await db.query(`SELECT l.*, (SELECT count(DISTINCT p.channel) FROM listings.post p WHERE p.listing_id = l.id)::int AS channels,
         (SELECT count(*) FROM listings.favorite f WHERE f.listing_id = l.id)::int AS favorites,
         (SELECT count(*) FROM listings.contact_reveal cr WHERE cr.listing_id = l.id)::int AS contacts
-      FROM listings.listing l WHERE l.author_id = $1 ${id ? 'AND l.id = $2' : ''} ORDER BY (l.status = 'archived'), l.created_at DESC LIMIT 100`, id ? [who, id] : [who])).rows;
+      FROM listings.listing l WHERE l.author_id = $1 AND l.hidden_reason IS DISTINCT FROM 'deleted' ${id ? 'AND l.id = $2' : ''} ORDER BY (l.status = 'archived'), l.created_at DESC LIMIT 100`, id ? [who, id] : [who])).rows;
     return Promise.all(rows.map(async x => ({
       ...(await o.card(x, lang, new Set())),
       description: x.description, moderation: x.moderation, moderation_note: x.moderation === 'rejected' ? x.moderation_note : null,
@@ -139,6 +139,32 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
     });
   });
 
+  /** «Обновить все»: confirms every live own listing at once (кабинет). */
+  r.post('/v1/me/listings/confirm-all', async c => {
+    const who = customer(c.who);
+    const u = await pool.query(`UPDATE listings.listing SET confirmed_at = now(), last_seen_at = now(), updated_at = now(),
+        status = CASE WHEN status = 'hidden' AND hidden_reason = 'stale' THEN 'active' ELSE status END,
+        hidden_reason = CASE WHEN status = 'hidden' AND hidden_reason = 'stale' THEN NULL ELSE hidden_reason END
+      WHERE author_id = $1 AND status <> 'archived' AND (status = 'active' OR hidden_reason = 'stale') RETURNING id`, [who]);
+    return ok({ confirmed: u.rowCount, items: await mine(pool, who, c.lang) });
+  });
+
+  /**
+   * «Удалить»: the listing leaves the feed and the author's list for good. Rows stay (favourites, contact
+   * history and radar offers point at them), only marked as deleted.
+   */
+  r.delete('/v1/me/listings/:id', async c => {
+    const who = customer(c.who);
+    const id = idParam(c.params.id);
+    return tx(pool, async db => {
+      const u = await db.query(`UPDATE listings.listing SET status = 'archived', hidden_reason = 'deleted', moderation = CASE WHEN moderation = 'pending' THEN NULL ELSE moderation END, updated_at = now()
+        WHERE id = $1 AND author_id = $2 AND hidden_reason IS DISTINCT FROM 'deleted' RETURNING id`, [id, who]);
+      if (!u.rowCount) throw new Fail('NOT_FOUND');
+      await audit(db, S, c, 'listing.own_delete', 'listing', id, {});
+      return ok({ id, deleted: true });
+    });
+  });
+
   /** Put a rented listing up again: back through moderation. */
   r.post('/v1/me/listings/:id/restore', async c => {
     const a = await author(c);
@@ -147,7 +173,7 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
       const n = Number((await db.query(`SELECT count(*) FROM listings.listing WHERE author_id = $1 AND status <> 'archived'`, [a.id])).rows[0].count);
       if (n >= (a.kind === 'realtor' ? REALTOR_LIMIT : OWNER_LIMIT)) throw new Fail('REQUEST_LIMIT_REACHED', { realtor: a.kind === 'realtor' });
       const u = await db.query(`UPDATE listings.listing SET status = 'hidden', moderation = 'pending', moderation_note = NULL, hidden_reason = NULL, confirmed_at = now(), updated_at = now()
-        WHERE id = $1 AND author_id = $2 AND status = 'archived' RETURNING id`, [id, a.id]);
+        WHERE id = $1 AND author_id = $2 AND status = 'archived' AND hidden_reason IS DISTINCT FROM 'deleted' RETURNING id`, [id, a.id]);
       if (!u.rowCount) throw new Fail('NOT_FOUND');
       return ok(await one(db, a.id, c.lang, id));
     });

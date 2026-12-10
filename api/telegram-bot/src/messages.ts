@@ -22,6 +22,14 @@ export const T = {
   flat: { uz: '{r} xonali kvartira', ru: '{r}-комнатная квартира', en: '{r}-room flat' } as L,
   rooms: { uz: 'xonali', ru: 'комн.', en: 'rooms' } as L,
   floor: { uz: 'qavat', ru: 'эт.', en: 'fl.' } as L,
+  loginCode: { uz: 'Makon kabinetiga kirish kodi: {code}\nQurilma: {device}\nKod {min} daqiqa amal qiladi. Kodni hech kimga bermang.\n\nSiz kiryapsizmi? Tugmani bosing.', ru: 'Код для входа в кабинет Makon: {code}\nУстройство: {device}\nКод действует {min} мин. Никому его не сообщайте.\n\nЭто вы входите? Нажмите кнопку.', en: 'Makon cabinet sign-in code: {code}\nDevice: {device}\nThe code is valid for {min} min. Never share it.\n\nIs this you? Press the button.' } as L,
+  loginYes: { uz: '✅ Ha, bu men', ru: '✅ Это я, войти', en: '✅ Yes, it’s me' } as L,
+  loginNo: { uz: '❌ Bu men emas', ru: '❌ Это не я', en: '❌ Not me' } as L,
+  loginApproved: { uz: '✅ Kirish tasdiqlandi ({device}). Brauzerga qayting.', ru: '✅ Вход подтверждён ({device}). Вернитесь в браузер.', en: '✅ Sign-in confirmed ({device}). Go back to the browser.' } as L,
+  loginDenied: { uz: '❌ Kirish rad etildi. Agar bu siz bo‘lmasangiz, kodni hech kimga bermang.', ru: '❌ Вход отклонён. Если это были не вы, никому не сообщайте код.', en: '❌ Sign-in declined. If it wasn’t you, never share the code.' } as L,
+  loginStale: { uz: 'Bu kirish so‘rovi eskirgan.', ru: 'Этот запрос на вход уже недействителен.', en: 'This sign-in request is no longer valid.' } as L,
+  cabinet: { uz: 'Rieltor va agentliklar kabineti: e’lonlar, mijozlar so‘rovlari va jamoa. Kompyuterda ham ochiladi.', ru: 'Кабинет риелтора и агентства: объявления, запросы клиентов и команда. Открывается и на компьютере.', en: 'Realtor and agency cabinet: listings, client requests and team. Works on a computer too.' } as L,
+  openCabinet: { uz: 'Kabinetni ochish', ru: 'Открыть кабинет', en: 'Open the cabinet' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
 };
 

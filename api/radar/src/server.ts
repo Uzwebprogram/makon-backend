@@ -211,11 +211,14 @@ r.get('/v1/requests/feed', async c => {
   const who = customer(c.who);
   const isRealtor = c.who.accountKind === 'realtor';
   const { limit, offset } = paging(c.query);
-  const rows = (await pool.query(`SELECT r.id, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.owners_only, r.created_at
+  const rows = (await pool.query(`SELECT r.id, r.deal, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.owners_only, r.created_at,
+      (SELECT count(*) FROM radar.offer o WHERE o.request_id = r.id)::int AS offers,
+      (SELECT array_agg(o.listing_id) FILTER (WHERE o.listing_id IS NOT NULL) FROM radar.offer o WHERE o.request_id = r.id AND o.from_account_id = $1) AS my_listing_ids,
+      EXISTS (SELECT 1 FROM radar.offer o WHERE o.request_id = r.id AND o.from_account_id = $1) AS offered
     FROM radar.request r WHERE r.status = 'active' AND r.account_id <> $1 AND ($2 = false OR r.owners_only = false)
     ORDER BY r.created_at DESC LIMIT $3 OFFSET $4`, [who, isRealtor, limit + 1, offset])).rows;
   // Only the request parameters are shown; the client's name and number stay hidden.
-  return ok(page(rows.map(x => ({ ...x, move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null })), limit, offset));
+  return ok(page(rows.map(x => ({ ...x, my_listing_ids: (x.my_listing_ids ?? []).map(Number), move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null })), limit, offset));
 });
 r.post('/v1/requests/:id/offers', async c => {
   const who = customer(c.who);
@@ -254,8 +257,30 @@ r.post('/v1/requests/:id/offers', async c => {
 });
 r.get('/v1/me/sent-offers', async c => {
   const who = customer(c.who);
-  const rows = (await pool.query(`SELECT id, request_id, from_kind, listing_id, status, created_at FROM radar.offer WHERE from_account_id = $1 ORDER BY created_at DESC LIMIT 100`, [who])).rows;
-  return ok({ items: rows });
+  const status = qOne(c.query, 'status', ['new', 'seen', 'open', 'declined'] as const);
+  const rows = (await pool.query(`SELECT o.id, o.request_id, o.from_kind, o.listing_id, o.listing_snapshot, o.message, o.status, o.created_at, o.updated_at,
+      r.account_id AS client_id, r.deal, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.status AS request_status
+    FROM radar.offer o JOIN radar.request r ON r.id = o.request_id
+    WHERE o.from_account_id = $1 AND ($2::text IS NULL OR o.status = $2) ORDER BY o.created_at DESC LIMIT 200`, [who, status ?? null])).rows;
+  // The client's contact is shown only after they answered «Интересно» (TZ: contacts open on both sides).
+  const contacts = new Map<string, { telegram: string | null; phone: string | null; name: string | null }>();
+  for (const id of new Set(rows.filter(x => x.status === 'open').map(x => x.client_id as string))) {
+    try {
+      const a = await callService<{ username: string | null; phone: string | null; first_name: string }>(accountsUrl, `/internal/v1/accounts/${id}`, { token: internalToken, requestId: c.requestId });
+      contacts.set(id, { telegram: a.username ? '@' + a.username : null, phone: a.phone, name: a.first_name || null });
+    } catch { /* shown without contact */ }
+  }
+  const counts = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.offer WHERE from_account_id = $1 GROUP BY 1`, [who])).rows.map(x => [x.status, x.n]));
+  return ok({
+    counts,
+    items: rows.map(x => ({
+      id: x.id, request_id: x.request_id, from_kind: x.from_kind, status: x.status, message: x.message, created_at: x.created_at, updated_at: x.updated_at,
+      listing_id: x.listing_id === null ? null : Number(x.listing_id), listing: x.listing_snapshot,
+      request: { deal: x.deal, district_ids: x.district_ids, rooms: x.rooms, price_min: x.price_min, price_max: x.price_max, status: x.request_status,
+        move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null, household: x.household },
+      contact: x.status === 'open' ? contacts.get(x.client_id) ?? null : null,
+    })),
+  });
 });
 
 // ---- admin ----------------------------------------------------------------------------------

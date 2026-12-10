@@ -21,6 +21,9 @@ const radarUrl = url('RADAR_URL', '');
 // Photos are fetched from our own gateway (sealed /v1/img paths) and uploaded to Telegram, so Telegram and
 // the client never see the site or channel a flat came from.
 const gatewayUrl = url('GATEWAY_URL', '');
+const accountsUrl = url('ACCOUNTS_URL', '');
+// Кабинет риелтора/агентства: a web_app button opens it signed in (Telegram signs the launch data)
+const cabinetUrl = url('CABINET_URL', '');
 // event id -> time; best-effort dedupe on top of the senders' outboxes
 const sent = new Map<string, number>();
 
@@ -170,6 +173,19 @@ async function startText(lang: Lang): Promise<string> {
   } catch { return T.start[lang]; }
 }
 
+/** «Это я» / «Это не я» under a cabinet sign-in code: accounts checks it is the same Telegram user. */
+async function onLoginButton(q: { id: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number }; message_id?: number } }, loginId: string, decision: 'approve' | 'deny') {
+  const lang = langOf(q.from.language_code);
+  let res: { result: string; device?: string } = { result: 'unknown' };
+  try {
+    res = await callService(accountsUrl, '/internal/v1/web-login/decide', { token: internalToken, body: { login_id: loginId, telegram_id: q.from.id, decision } });
+  } catch (err) { log('warn', 'login decide failed', { error: String(err) }); }
+  const text = res.result === 'approved' ? T.loginApproved[lang].replace('{device}', res.device ?? '') : res.result === 'denied' ? T.loginDenied[lang] : T.loginStale[lang];
+  await tg('answerCallbackQuery', { callback_query_id: q.id, text: text.slice(0, 190) }).catch(() => {});
+  // the code goes away from the chat once it has been used either way
+  if (q.message?.chat?.id && q.message.message_id) await tg('editMessageText', { chat_id: q.message.chat.id, message_id: q.message.message_id, text }).catch(() => {});
+}
+
 const r = new Router();
 
 // Telegram calls this through the gateway; it proves itself with the secret_token we set in setWebhook.
@@ -177,6 +193,11 @@ r.post('/v1/telegram/webhook', async c => {
   if (!webhookSecret || !sameSecret(header(c.req, 'x-telegram-bot-api-secret-token') ?? '', webhookSecret)) throw new Fail('FORBIDDEN');
   const update = await c.json();
   const cb = update.callback_query as { id: string; data?: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number } } } | undefined;
+  const wl = cb?.data ? /^wl:([0-9a-f-]{36}):([yn])$/.exec(cb.data) : null;
+  if (cb && wl) {
+    await onLoginButton(cb, wl[1], wl[2] === 'y' ? 'approve' : 'deny');
+    return ok({ ok: true });
+  }
   const dg = cb?.data ? /^dg:([0-9a-f-]{36})$/.exec(cb.data) : null;
   if (cb && dg) {
     // answer Telegram at once; the posts go out in the background (10 photos take a few seconds)
@@ -187,6 +208,7 @@ r.post('/v1/telegram/webhook', async c => {
   if (msg?.chat?.id && typeof msg.text === 'string') {
     const lang = langOf(msg.from?.language_code);
     if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: await startText(lang), reply_markup: appButton(lang) });
+    else if (msg.text.startsWith('/cabinet') && cabinetUrl) await tg('sendMessage', { chat_id: msg.chat.id, text: T.cabinet[lang], reply_markup: { inline_keyboard: [[{ text: T.openCabinet[lang], web_app: { url: cabinetUrl } }]] } });
     else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: T.help[lang], reply_markup: appButton(lang) });
   }
   return ok({ ok: true });
@@ -214,6 +236,23 @@ r.post('/internal/v1/send', async c => {
   return ok({ sent: true, mode: token ? 'telegram' : 'log' });
 });
 
+// A cabinet sign-in code with «Это я» / «Это не я». Never deduplicated: every attempt has its own code.
+r.post('/internal/v1/login-code', async c => {
+  const b = await c.json();
+  const chatId = int(b, 'telegram_id', { min: 1 })!;
+  const lang = oneOf(b, 'lang', ['uz', 'ru', 'en'] as const) ?? 'ru';
+  const code = reqStr(b, 'code', { pattern: /^\d{6}$/ });
+  const loginId = reqStr(b, 'login_id', { pattern: /^[0-9a-f-]{36}$/ });
+  const deviceName = String(b.device ?? '').slice(0, 60);
+  const minutes = int(b, 'ttl_min', { min: 1, max: 60, optional: true }) ?? 5;
+  const text = T.loginCode[lang].replace('{code}', code).replace('{device}', deviceName).replace('{min}', String(minutes));
+  const res = await tg('sendMessage', {
+    chat_id: chatId, text, protect_content: true,
+    reply_markup: { inline_keyboard: [[{ text: T.loginYes[lang], callback_data: `wl:${loginId}:y` }], [{ text: T.loginNo[lang], callback_data: `wl:${loginId}:n` }]] },
+  });
+  return ok({ status: res === 'blocked' ? 'blocked' : 'sent', mode: token ? 'telegram' : 'log' });
+});
+
 // Broadcasts (Рост → Рассылки): plain text and an optional button that opens a mini-app screen.
 r.post('/internal/v1/broadcast', async c => {
   const b = await c.json();
@@ -222,7 +261,8 @@ r.post('/internal/v1/broadcast', async c => {
   const label = typeof b.button_text === 'string' && b.button_text ? b.button_text.slice(0, 40) : null;
   const path = typeof b.path === 'string' && /^[a-z0-9/_-]*$/.test(b.path) ? b.path : '';
   const campaign = typeof b.campaign === 'string' && /^[0-9a-f-]{36}$/.test(b.campaign) ? b.campaign : null;
-  const url = appUrl(path, campaign ? 'cmp=' + campaign : '');
+  // a cabinet link (our own CABINET_URL only) opens the cabinet signed in; anything else is a mini-app screen
+  const url = cabinetUrl && typeof b.url === 'string' && b.url.startsWith(cabinetUrl) ? b.url : appUrl(path, campaign ? 'cmp=' + campaign : '');
   const res = await tg('sendMessage', {
     chat_id: chatId, text, disable_web_page_preview: true,
     ...(label ? { reply_markup: { inline_keyboard: [[{ text: label, web_app: { url } }]] } } : {}),

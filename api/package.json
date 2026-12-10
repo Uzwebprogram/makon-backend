@@ -14,7 +14,8 @@
     "operations": "node operations/src/server.ts",
     "telegram-bot": "node telegram-bot/src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 lib/test/*.test.ts */test/*.test.ts"
+    "test": "node --test --test-concurrency=1 lib/test/*.test.ts */test/*.test.ts",
+    "e2e": "node --test --test-concurrency=1 e2e/*.e2e.ts"
   },
   "dependencies": {
     "pg": "8.23.1",
