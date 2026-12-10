@@ -4,7 +4,7 @@ import { header, ok, onShutdown, Router, sameSecret, serve } from '../../lib/htt
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { int, oneOf, reqStr } from '../../lib/valid.ts';
-import { compose, T } from './messages.ts';
+import { cardText, compose, digestText, T, type Card } from './messages.ts';
 
 /**
  * Telegram bot: answers /start with a button that opens the mini-app, and delivers Radar messages.
@@ -17,24 +17,150 @@ const webhookSecret = optional('TELEGRAM_WEBHOOK_SECRET');
 const webhookUrl = optional('TELEGRAM_WEBHOOK_URL');
 const internalToken = required('INTERNAL_TOKEN');
 const operationsUrl = url('OPERATIONS_URL', '');
+const radarUrl = url('RADAR_URL', '');
+// Photos are fetched from our own gateway (sealed /v1/img paths) and uploaded to Telegram, so Telegram and
+// the client never see the site or channel a flat came from.
+const gatewayUrl = url('GATEWAY_URL', '');
 // event id -> time; best-effort dedupe on top of the senders' outboxes
 const sent = new Map<string, number>();
 
-async function tg(method: string, body: Record<string, unknown>): Promise<unknown> {
-  if (!token) { log('info', 'telegram (log mode)', { method, chat_id: body.chat_id, text: String(body.text ?? '').slice(0, 200) }); return null; }
+type TgReply = { ok?: boolean; result?: any; description?: string; parameters?: { retry_after?: number } };
+
+/** Calls the Bot API with JSON, or multipart when photos are uploaded. Returns 'blocked' if the user blocked the bot. */
+async function tg(method: string, body: Record<string, unknown>, files?: Map<string, Buffer>): Promise<TgReply | 'blocked' | null> {
+  if (!token) {
+    log('info', 'telegram (log mode)', { method, chat_id: body.chat_id, text: String(body.text ?? body.caption ?? '').slice(0, 300), photos: files?.size ?? 0 });
+    return null;
+  }
+  let payload: string | FormData = JSON.stringify(body);
+  if (files?.size) {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(body)) if (v !== undefined) f.append(k, typeof v === 'string' ? v : JSON.stringify(v));
+    for (const [name, buf] of files) f.append(name, new Blob([new Uint8Array(buf)], { type: 'image/jpeg' }), `${name}.jpg`);
+    payload = f;
+  }
   const res = await fetch(`${apiBase}/bot${token}/${method}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000),
+    method: 'POST', headers: typeof payload === 'string' ? { 'content-type': 'application/json' } : {}, body: payload, signal: AbortSignal.timeout(files?.size ? 45_000 : 8000),
   }).catch(() => null);
   if (!res) throw new Fail('SERVICE_UNAVAILABLE', { upstream: 'telegram' });
-  const j = await res.json().catch(() => ({})) as { ok?: boolean; description?: string; parameters?: { retry_after?: number } };
+  const j = await res.json().catch(() => ({})) as TgReply;
   if (res.status === 403) return 'blocked'; // the user blocked the bot: nothing to retry
   if (!j.ok) throw new Fail(res.status === 429 ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE', { upstream: 'telegram', description: j.description }, j.parameters?.retry_after);
   return j;
 }
 
+/**
+ * Mini-app link that opens a given screen. The route goes in the query (?open=listing/42), not the hash:
+ * Telegram puts its launch data (tgWebAppData) into the hash, so a hash route does not survive the launch.
+ */
+const appUrl = (path = '', extra = '') => {
+  const q = [extra, path ? 'open=' + encodeURIComponent(path) : ''].filter(Boolean).join('&');
+  return `${miniAppUrl}/${q ? '?' + q : ''}`;
+};
 const appButton = (lang: Lang, path = '', label = T.open[lang]) => ({
-  inline_keyboard: [[{ text: label, web_app: { url: `${miniAppUrl}/${path ? '#/' + path : ''}` } }]],
+  inline_keyboard: [[{ text: label, web_app: { url: appUrl(path) } }]],
 });
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+// sealed photo path -> Telegram file_id, so a photo is uploaded once and reused (album, then the one-by-one posts)
+const fileIds = new Map<string, string>();
+function rememberFile(path: string, id: string) {
+  fileIds.set(path, id);
+  if (fileIds.size > 5000) fileIds.delete(fileIds.keys().next().value!);
+}
+
+/** A listing photo as JPEG from our gateway, or null. Only our own opaque /v1/img paths are fetched. */
+async function loadPhoto(path: string | null): Promise<Buffer | null> {
+  if (!path || !gatewayUrl || !/^\/v1\/img\/[A-Za-z0-9_\-/]+$/.test(path)) return null;
+  try {
+    const res = await fetch(`${gatewayUrl}${path}?w=1200`, { headers: { accept: 'image/jpeg' }, signal: AbortSignal.timeout(20_000) });
+    // the gateway answers a failed origin with a tiny beige PNG tile: not worth showing
+    if (!res.ok || res.headers.get('content-type') !== 'image/jpeg') return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length > 2000 ? buf : null;
+  } catch { return null; }
+}
+
+/** Photo for a Telegram call: a cached file_id, or an upload slot (attach://pN) with the bytes. */
+async function photoInput(c: Card, slot: string, files: Map<string, Buffer>): Promise<string | null> {
+  if (!c.photo) return null;
+  const cached = fileIds.get(c.photo);
+  if (cached) return cached;
+  const buf = await loadPhoto(c.photo);
+  if (!buf) return null;
+  files.set(slot, buf);
+  return `attach://${slot}`;
+}
+const lastFileId = (msg: any): string | undefined => msg?.photo?.[msg.photo.length - 1]?.file_id;
+
+/**
+ * Radar digest: ONE post. An album with one photo per flat (up to 10) and the selling text right under it with
+ * a "Смотреть" button; with a single photo it is one photo message with the text as its caption.
+ */
+async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; count: number; listings: Card[] }, eventId: string): Promise<unknown> {
+  const cards = d.listings.slice(0, 10);
+  const text = digestText(lang, cards, d.count, d.digest_id);
+  const button = { inline_keyboard: [[{ text: T.viewAll[lang].replace('{n}', String(Math.min(d.count, 10))), callback_data: `dg:${d.digest_id}` }]] };
+  const files = new Map<string, Buffer>();
+  const withPhoto: { card: Card; media: string }[] = [];
+  const inputs = await Promise.all(cards.map((c, i) => photoInput(c, `p${i}`, files)));
+  cards.forEach((card, i) => { if (inputs[i]) withPhoto.push({ card, media: inputs[i]! }); });
+
+  if (withPhoto.length >= 2 && sent.has(eventId + ':album')) {
+    // a retry after the album went out but the text did not: send only the text
+    return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+  }
+  if (withPhoto.length >= 2) {
+    const res = await tg('sendMediaGroup', { chat_id: chatId, media: withPhoto.map(x => ({ type: 'photo', media: x.media })) }, files);
+    if (res === 'blocked') return res;
+    sent.set(eventId + ':album', Date.now());
+    (res?.result ?? []).forEach((m: any, i: number) => { const id = lastFileId(m); if (id && withPhoto[i]) rememberFile(withPhoto[i].card.photo!, id); });
+    await sleep(300);
+    return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+  }
+  if (withPhoto.length === 1) {
+    const res = await tg('sendPhoto', { chat_id: chatId, photo: withPhoto[0].media, caption: text, reply_markup: button }, files);
+    const id = res && res !== 'blocked' ? lastFileId(res.result) : undefined;
+    if (id) rememberFile(withPhoto[0].card.photo!, id);
+    return res;
+  }
+  return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+}
+
+/** "Смотреть": the digest's flats one by one, each a photo with its key facts and a button that opens it in the mini-app. */
+async function sendCards(chatId: number, lang: Lang, cards: Card[], total: number): Promise<void> {
+  for (const c of cards.slice(0, 10)) {
+    const reply_markup = { inline_keyboard: [[{ text: T.openListing[lang], web_app: { url: appUrl(`listing/${c.id}`) } }]] };
+    const files = new Map<string, Buffer>();
+    const photo = await photoInput(c, 'p0', files);
+    const res = photo
+      ? await tg('sendPhoto', { chat_id: chatId, photo, caption: cardText(c, lang), reply_markup }, files)
+      : await tg('sendMessage', { chat_id: chatId, text: cardText(c, lang), reply_markup });
+    if (res === 'blocked') return;
+    const id = photo && res ? lastFileId(res.result) : undefined;
+    if (id && c.photo) rememberFile(c.photo, id);
+    await sleep(400); // stay well under Telegram's per-chat limit
+  }
+  if (total > 10) await tg('sendMessage', { chat_id: chatId, text: T.moreInApp[lang].replace('{n}', String(total - 10)), reply_markup: appButton(lang, 'radar', T.openRadar[lang]) });
+}
+
+// digest id + user -> time the button was last handled: a double tap must not send the flats twice
+const opened = new Map<string, number>();
+async function onDigestButton(q: { id: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number } } }, digestId: string) {
+  const tapKey = `${digestId}:${q.from.id}`;
+  if (Date.now() - (opened.get(tapKey) ?? 0) < 60_000) { await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {}); return; }
+  opened.set(tapKey, Date.now());
+  if (opened.size > 5000) opened.delete(opened.keys().next().value!);
+  const lang = langOf(q.from.language_code);
+  const chatId = q.message?.chat?.id ?? q.from.id;
+  let data: { total: number; listings: Card[] } | null = null;
+  try {
+    data = await callService(radarUrl, `/internal/v1/digests/${digestId}?telegram_id=${q.from.id}`, { token: internalToken });
+  } catch { data = null; }
+  await tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+  if (!data?.listings?.length) { await tg('sendMessage', { chat_id: chatId, text: T.gone[lang], reply_markup: appButton(lang, 'radar', T.openRadar[lang]) }); return; }
+  await sendCards(chatId, lang, data.listings, data.total);
+}
 const langOf = (code: unknown): Lang => (code === 'uz' || code === 'en' ? code : 'ru');
 
 async function startText(lang: Lang): Promise<string> {
@@ -50,6 +176,13 @@ const r = new Router();
 r.post('/v1/telegram/webhook', async c => {
   if (!webhookSecret || !sameSecret(header(c.req, 'x-telegram-bot-api-secret-token') ?? '', webhookSecret)) throw new Fail('FORBIDDEN');
   const update = await c.json();
+  const cb = update.callback_query as { id: string; data?: string; from: { id: number; language_code?: string }; message?: { chat?: { id: number } } } | undefined;
+  const dg = cb?.data ? /^dg:([0-9a-f-]{36})$/.exec(cb.data) : null;
+  if (cb && dg) {
+    // answer Telegram at once; the posts go out in the background (10 photos take a few seconds)
+    onDigestButton(cb, dg[1]).catch(err => log('warn', 'digest button failed', { error: String(err) }));
+    return ok({ ok: true });
+  }
   const msg = update.message as { chat?: { id: number }; text?: string; from?: { language_code?: string } } | undefined;
   if (msg?.chat?.id && typeof msg.text === 'string') {
     const lang = langOf(msg.from?.language_code);
@@ -66,8 +199,13 @@ r.post('/internal/v1/send', async c => {
   const chatId = int(b, 'telegram_id', { min: 1 })!;
   const lang = oneOf(b, 'lang', ['uz', 'ru', 'en'] as const)!;
   const kind = oneOf(b, 'kind', ['match', 'offer', 'offer_accepted', 'digest'] as const)!;
-  const m = compose(kind, lang, (b.data ?? {}) as Record<string, any>);
-  await tg('sendMessage', { chat_id: chatId, text: m.text, reply_markup: appButton(lang, m.path, T.look[lang]), disable_web_page_preview: true });
+  const data = (b.data ?? {}) as Record<string, any>;
+  if (kind === 'digest' && Array.isArray(data.listings) && typeof data.digest_id === 'string') {
+    await sendDigest(chatId, lang, { digest_id: data.digest_id, count: Number(data.count) || data.listings.length, listings: data.listings }, eventId);
+  } else {
+    const m = compose(kind, lang, data);
+    await tg('sendMessage', { chat_id: chatId, text: m.text, reply_markup: appButton(lang, m.path, T.look[lang]), disable_web_page_preview: true });
+  }
   sent.set(eventId, Date.now());
   if (sent.size > 10_000) {
     const cutoff = Date.now() - 3600_000;
@@ -84,7 +222,7 @@ r.post('/internal/v1/broadcast', async c => {
   const label = typeof b.button_text === 'string' && b.button_text ? b.button_text.slice(0, 40) : null;
   const path = typeof b.path === 'string' && /^[a-z0-9/_-]*$/.test(b.path) ? b.path : '';
   const campaign = typeof b.campaign === 'string' && /^[0-9a-f-]{36}$/.test(b.campaign) ? b.campaign : null;
-  const url = `${miniAppUrl}/${campaign ? '?cmp=' + campaign : ''}${path ? '#/' + path : ''}`;
+  const url = appUrl(path, campaign ? 'cmp=' + campaign : '');
   const res = await tg('sendMessage', {
     chat_id: chatId, text, disable_web_page_preview: true,
     ...(label ? { reply_markup: { inline_keyboard: [[{ text: label, web_app: { url } }]] } } : {}),
@@ -96,7 +234,7 @@ const server = serve({ port: integer('PORT', 3500, 1, 65535), router: r, interna
 
 // Register the webhook and the menu button that opens the mini-app, when configured.
 if (token && webhookUrl && webhookSecret) {
-  tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message'], drop_pending_updates: false })
+  tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false })
     .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Makon', web_app: { url: miniAppUrl } } }))
     .then(() => log('info', 'webhook registered', { url: webhookUrl }))
     .catch(err => log('error', 'webhook registration failed', { error: String(err) }));

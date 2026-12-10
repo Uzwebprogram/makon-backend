@@ -7,6 +7,7 @@ import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { enqueue, firstTime, startDispatcher } from '../../lib/outbox.ts';
 import { bool, date, int, intList, oneOf, only, qOne, str, uuidParam } from '../../lib/valid.ts';
+import { parseQuiet, startDigest } from './digest.ts';
 import { matchListing, type ListingSnapshot } from './matching.ts';
 
 /**
@@ -360,34 +361,25 @@ r.post('/internal/v1/events', async (c: Ctx) => {
   return ok({ matched: n });
 });
 
+// The bot's "Смотреть" button: the flats of one digest, only for the Telegram user it was sent to.
+r.get('/internal/v1/digests/:id', async (c: Ctx) => {
+  const id = uuidParam(c.params.id);
+  const tgId = Number(c.query.get('telegram_id'));
+  const row = (await pool.query(`UPDATE radar.digest SET opened_at = coalesce(opened_at, now()) WHERE id = $1 AND telegram_id = $2 RETURNING total, listings`, [id, tgId])).rows[0];
+  if (!row) throw new Fail('NOT_FOUND');
+  return ok({ total: row.total, listings: row.listings });
+});
+
 const server = serve({ port: integer('PORT', 3300, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
 
-// Deliver notifications: respect each client's notify mode ("Сразу" / "Утром и вечером" / off).
+// Deliver notifications: respect each client's notify mode ("Каждый час" / "Утром и вечером" / off).
 const stopOutbox = startDispatcher(pool, S, async ev => {
+  if (ev.topic === 'notify.match') return; // older single-match events: matches now go out in the hourly digest
   const p = ev.payload as Record<string, any>;
   const acc = await callService<{ telegram_id: number; lang: string; notify_mode: string; status: string }>(accountsUrl, `/internal/v1/accounts/${p.account_id}`, { token: internalToken });
   if (acc.status !== 'active' || acc.notify_mode === 'off') return;
-  if (ev.topic === 'notify.match' && acc.notify_mode === 'digest') return; // picked up by the digest below
-  await callService(botUrl, '/internal/v1/send', { token: internalToken, body: { event_id: ev.id, telegram_id: acc.telegram_id, lang: acc.lang, kind: ev.topic.slice(7), data: p } });
-  if (ev.topic === 'notify.match') await pool.query(`UPDATE radar.match SET notified_at = now() WHERE request_id = $1 AND listing_id = $2`, [p.request_id, p.listing.id]);
+  await callService(botUrl, '/internal/v1/send', { token: internalToken, timeoutMs: 60_000, body: { event_id: ev.id, telegram_id: acc.telegram_id, lang: acc.lang, kind: ev.topic.slice(7), data: p } });
 });
 
-// Digest at 09:00 and 19:00 Tashkent time (UTC+5): one message with the number of new matches.
-let lastDigest = '';
-const digest = setInterval(async () => {
-  const now = new Date(Date.now() + 5 * 3600_000);
-  const slot = `${now.toISOString().slice(0, 10)}-${now.getUTCHours()}`;
-  if (![9, 19].includes(now.getUTCHours()) || slot === lastDigest) return;
-  lastDigest = slot;
-  try {
-    const rows = (await pool.query(`SELECT r.account_id, count(*)::int AS n FROM radar.match m JOIN radar.request r ON r.id = m.request_id
-      WHERE m.notified_at IS NULL AND m.created_at > now() - interval '1 day' GROUP BY r.account_id`)).rows;
-    for (const x of rows) {
-      await tx(pool, async db => {
-        await enqueue(db, S, 'notify.digest', { account_id: x.account_id, count: x.n });
-        await db.query(`UPDATE radar.match m SET notified_at = now() FROM radar.request r WHERE r.id = m.request_id AND r.account_id = $1 AND m.notified_at IS NULL`, [x.account_id]);
-      });
-    }
-  } catch (err) { log('warn', 'digest failed', { error: String(err) }); }
-}, 60_000);
-onShutdown(server, async () => { stopOutbox(); clearInterval(digest); await pool.end(); });
+const stopDigest = startDigest({ pool, accountsUrl, listingsUrl, internalToken, quiet: parseQuiet(process.env.RADAR_QUIET_HOURS) });
+onShutdown(server, async () => { stopOutbox(); stopDigest(); await pool.end(); });

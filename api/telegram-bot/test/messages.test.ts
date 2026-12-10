@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cardText, digestText, type Card } from '../src/messages.ts';
+
+const card = (x: Partial<Card> = {}): Card => ({
+  id: 7, rooms: 2, area: 54, floor: 5, floors: 9, price_usd: 550, district: { name: 'Юнусабад' }, landmark: 'Мегапланет',
+  owner_kind: 'owner', commission_pct: null, photo: '/v1/img/abc', market: { delta_pct: -15 }, ...x,
+});
+
+test('digest text: count with the right Russian plural, cheapest price, below-market count', () => {
+  const t = digestText('ru', [card(), card({ id: 8, price_usd: 420, district: { name: 'Чиланзар' }, market: { delta_pct: 0 } })], 2, 'seed');
+  assert.match(t, /2 новые квартиры/);
+  assert.match(t, /от \$420 в месяц/);
+  assert.match(t, /1 квартира ниже рыночной цены/);
+  assert.match(t, /Юнусабад, Чиланзар/);
+  assert.match(digestText('ru', [card()], 5, 'x'), /5 новых квартир/);
+  assert.match(digestText('ru', [card()], 21, 'x'), /21 новая квартира/);
+});
+
+test('same digest id gives the same wording (retries send the same text)', () => {
+  assert.equal(digestText('ru', [card()], 3, 'id-1'), digestText('ru', [card()], 3, 'id-1'));
+});
+
+test('card text: key facts, realtor fee, no source anywhere', () => {
+  const t = cardText(card(), 'ru');
+  assert.match(t, /2-комнатная квартира/);
+  assert.match(t, /Юнусабад, Мегапланет/);
+  assert.match(t, /\$550 в месяц · на 15% ниже рынка/);
+  assert.match(t, /54 м² · 5\/9 эт\./);
+  assert.match(t, /От хозяина/);
+  assert.match(cardText(card({ owner_kind: 'realtor', commission_pct: 50 }), 'ru'), /Риелтор, комиссия 50%/);
+  assert.doesNotMatch(cardText(card({ owner_kind: 'unknown' }), 'ru'), /хозяина|Риелтор/);
+  assert.doesNotMatch(t, /olx|joymee|t\.me|http/i);
+});

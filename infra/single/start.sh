@@ -80,7 +80,7 @@ run accounts PORT=3100 PGDATABASE=accounts PGUSER=accounts_app PGPASSWORD=$ACCOU
 run listings PORT=3200 PGDATABASE=listings PGUSER=listings_app PGPASSWORD=$LISTINGS_APP_PASSWORD
 run radar PORT=3300 PGDATABASE=radar PGUSER=radar_app PGPASSWORD=$RADAR_APP_PASSWORD
 run operations PORT=3400 PGDATABASE=operations PGUSER=operations_app PGPASSWORD=$OPERATIONS_APP_PASSWORD
-run telegram-bot PORT=3500 MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.vercel.app} \
+run telegram-bot PORT=3500 GATEWAY_URL=http://127.0.0.1:${PORT:-8080} MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.vercel.app} \
   TELEGRAM_WEBHOOK_URL=${TELEGRAM_WEBHOOK_URL:-${PUBLIC:+$PUBLIC/v1/telegram/webhook}}
 # pipeline (rule-based extraction) and the Telegram channel collector (public t.me/s pages)
 (cd /app/py && exec env PORT=3600 python3 -m pipeline.server) &
