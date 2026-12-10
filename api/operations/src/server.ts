@@ -6,6 +6,7 @@ import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { idParam, int, oneOf, only, qOne, qStr, reqStr, str } from '../../lib/valid.ts';
 import { registerParsers } from './parsers.ts';
+import { checkSetting } from './settings.ts';
 
 /**
  * Operations: data sources (Telegram channels), pipeline run log, tunable settings, bot/app texts,
@@ -94,9 +95,7 @@ r.put('/v1/admin/settings/:key', async c => {
   if (!(SETTING_KEYS as readonly string[]).includes(key)) throw new Fail('NOT_FOUND');
   const b = await c.json();
   only(b, ['value']);
-  const v = b.value;
-  if (!v || typeof v !== 'object' || Array.isArray(v) || JSON.stringify(v).length > 4000) throw new Fail('VALIDATION_ERROR', { field: 'value' });
-  for (const [k, x] of Object.entries(v)) if (typeof x !== 'number' && !Array.isArray(x)) throw new Fail('VALIDATION_ERROR', { field: k });
+  const v = checkSetting(key, b.value);
   return tx(pool, async db => {
     const before = (await db.query(`SELECT value FROM operations.setting WHERE key = $1 FOR UPDATE`, [key])).rows[0]?.value;
     await db.query(`INSERT INTO operations.setting (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
@@ -240,8 +239,9 @@ r.get('/v1/admin/export/pipeline-runs.csv', async c => {
   const rows = (await pool.query(`SELECT r.id, s.handle, r.started_at, r.finished_at, r.posts_in, r.skipped, r.listings_created, r.reposts, r.errors, r.status, r.error_sample
     FROM operations.pipeline_run r LEFT JOIN operations.source s ON s.id = r.source_id
     WHERE r.started_at > now() - make_interval(days => $1) ORDER BY r.started_at DESC LIMIT 100000`, [n])).rows;
-  return csv(`makon-pipeline-runs-${n}d.csv`, [['id', 'ID'], ['handle', 'Канал'], ['started_at', 'Начало'], ['finished_at', 'Конец'], ['posts_in', 'Постов'],
-    ['skipped', 'Пропущено'], ['listings_created', 'Новых карточек'], ['reposts', 'Повторов'], ['errors', 'Ошибок'], ['status', 'Статус'], ['error_sample', 'Ошибка']], rows);
+  return csv(`makon-pipeline-runs-${n}d.csv`, [['id', 'ID'], ['handle', 'Канал'], ['started_at', 'Начало', 'datetime'], ['finished_at', 'Конец', 'datetime'], ['posts_in', 'Постов'],
+    ['skipped', 'Пропущено'], ['listings_created', 'Новых карточек'], ['reposts', 'Повторов'], ['errors', 'Ошибок'],
+    ['status', 'Статус', { ok: 'OK', partial: 'Частично', failed: 'Ошибка', running: 'Идёт' }], ['error_sample', 'Ошибка']], rows);
 });
 
 r.get('/v1/admin/audit/operations', auditList(pool, S));

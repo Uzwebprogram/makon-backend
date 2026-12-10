@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { Fail, negotiate } from '../errors.ts';
-import { Router } from '../http.ts';
+import { csv, csvValue, Router } from '../http.ts';
 import { signClientToken, verifyClientToken, InvalidToken } from '../token.ts';
 import { int, intList, only, oneOf, str } from '../valid.ts';
 
@@ -55,4 +55,15 @@ test('page() reports offset, prev/next cursors and the window total', async () =
   assert.equal(paging(new URLSearchParams(p.next_cursor ? { cursor: p.next_cursor, limit: '5' } : {})).offset, 15);
   assert.deepEqual(paging(new URLSearchParams({ page: '3', limit: '25' })), { limit: 25, offset: 50 });
   assert.equal((page([], 5, 0) as Record<string, any>).total, 0);
+});
+
+test('csv cells: Russian labels, YYYY-MM-DD dates, да/нет', () => {
+  assert.equal(csvValue('cash', { cash: 'Наличные' }), 'Наличные');
+  assert.equal(csvValue('weird', { cash: 'Наличные' }), 'weird');
+  assert.equal(csvValue(new Date('2026-03-05T21:30:00Z')), '2026-03-06'); // Tashkent is UTC+5
+  assert.equal(csvValue(new Date('2026-03-05T10:07:00Z'), 'datetime'), '2026-03-05 15:07');
+  assert.equal(csvValue(true), 'да');
+  assert.equal(csvValue(null, { a: 'b' }), '');
+  const out = csv('x.csv', [['m', 'Способ', { card: 'Карта' }], ['d', 'Дата']], [{ m: 'card', d: new Date('2026-01-02T00:00:00Z') }]);
+  assert.equal(out.body, '﻿Способ;Дата\r\nКарта;2026-01-02\r\n');
 });

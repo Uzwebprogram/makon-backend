@@ -14,6 +14,7 @@ x-internal: &internal
   OPERATIONS_URL: http://operations:3400
   TELEGRAM_BOT_URL: http://telegram-bot:3500
   PIPELINE_URL: http://pipeline:3600
+  CABINET_URL: ${CABINET_URL:-http://localhost:5175}
 
 services:
   postgres:
@@ -158,7 +159,7 @@ services:
       KEYCLOAK_ISSUER_BASE: http://localhost:8080
       KEYCLOAK_REALM: makon-staff
       REDIS_URL: redis://redis:6379
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:5174}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:5174,http://localhost:5175}
       IMG_UPLOAD_DIR: /data/uploads
       IMG_CACHE_DIR: /data/imgcache
     volumes: [ "gateway-data:/data" ]

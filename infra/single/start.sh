@@ -54,6 +54,8 @@ fi
 export PGHOST=127.0.0.1 PGPORT=5432
 export ACCOUNTS_URL=http://127.0.0.1:3100 LISTINGS_URL=http://127.0.0.1:3200 RADAR_URL=http://127.0.0.1:3300
 export OPERATIONS_URL=http://127.0.0.1:3400 TELEGRAM_BOT_URL=http://127.0.0.1:3500
+# кабинет риелтора/агентства (makon-cabinet): bot buttons, agency invitations, CORS
+export CABINET_URL=${CABINET_URL:-https://makon-cabinet.vercel.app}
 
 # ---- migrations (demo data only when SEED_DEMO=true, for local trials) ----
 for svc in accounts listings radar operations; do
@@ -89,7 +91,7 @@ run telegram-bot PORT=3500 GATEWAY_URL=http://127.0.0.1:${PORT:-8080} MINI_APP_U
 (cd /app/py && exec python3 -m pipeline.parsers.runner) &
 sleep 2
 run gateway PORT=${PORT:-8080} IMG_CACHE_DIR=${IMG_CACHE_DIR:-$DATA/imgcache} IMG_UPLOAD_DIR=${IMG_UPLOAD_DIR:-$DATA/uploads} PIPELINE_URL=http://127.0.0.1:3600 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:9} TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1} \
-  CORS_ORIGINS=${CORS_ORIGINS:-https://makon-mini-app.vercel.app,https://makon-arm.vercel.app}
+  CORS_ORIGINS="${CORS_ORIGINS:-https://makon-mini-app.vercel.app,https://makon-arm.vercel.app},${CABINET_URL}"
 
 # If any process stops, stop the container so the host restarts it.
 trap 'kill $(jobs -p) 2>/dev/null; runuser -u postgres -- pg_ctl -D "$PGDATA" -m fast stop >/dev/null; exit 0' TERM INT

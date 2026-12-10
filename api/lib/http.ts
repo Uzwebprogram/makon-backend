@@ -34,13 +34,28 @@ export const ok = (body: unknown, status = 200): Outcome => ({ status, body });
 export const created = (body: unknown): Outcome => ({ status: 201, body });
 export const noContent = (): Outcome => ({ status: 204 });
 
-/** A CSV download (UTF-8 with BOM so Excel opens Cyrillic correctly; ';' separator for ru locales). */
-export function csv(filename: string, columns: [string, string][], rows: Record<string, unknown>[]): Outcome {
-  const cell = (v: unknown) => {
-    const s = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : Array.isArray(v) ? v.join(', ') : String(v);
-    return /[";\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
-  const lines = [columns.map(c => cell(c[1])).join(';'), ...rows.map(r => columns.map(c => cell(r[c[0]])).join(';'))];
+/**
+ * A CSV download (UTF-8 with BOM so Excel opens Cyrillic correctly; ';' separator for ru locales).
+ * A column: [field, header] or [field, header, format]. A format is a value → label map (enum codes to
+ * Russian words; unknown codes stay as they are), 'datetime', or a function. Dates are written as YYYY-MM-DD
+ * (Tashkent), 'datetime' columns as YYYY-MM-DD HH:MM, booleans as да/нет.
+ */
+export type CsvColumn = [string, string] | [string, string, Record<string, string> | 'datetime' | ((v: unknown, row: Record<string, unknown>) => unknown)];
+const TZ = 'Asia/Tashkent';
+const ymd = (d: Date) => d.toLocaleDateString('sv-SE', { timeZone: TZ });
+const ymdhm = (d: Date) => d.toLocaleString('sv-SE', { timeZone: TZ, hour12: false }).slice(0, 16);
+export function csvValue(v: unknown, fmt?: CsvColumn[2], row: Record<string, unknown> = {}): string {
+  if (typeof fmt === 'function') v = fmt(v, row);
+  else if (fmt && fmt !== 'datetime' && v !== null && v !== undefined) v = Array.isArray(v) ? v.map(x => fmt[String(x)] ?? x) : fmt[String(v)] ?? v;
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : fmt === 'datetime' ? ymdhm(v) : ymd(v);
+  if (typeof v === 'boolean') return v ? 'да' : 'нет';
+  if (Array.isArray(v)) return v.join(', ');
+  return String(v);
+}
+export function csv(filename: string, columns: CsvColumn[], rows: Record<string, unknown>[]): Outcome {
+  const cell = (s: string) => (/[";\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s);
+  const lines = [columns.map(c => cell(c[1])).join(';'), ...rows.map(r => columns.map(c => cell(csvValue(r[c[0]], c[2], r))).join(';'))];
   return { status: 200, body: '\uFEFF' + lines.join('\r\n') + '\r\n', headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` } };
 }
 

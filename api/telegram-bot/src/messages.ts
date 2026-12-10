@@ -22,8 +22,36 @@ export const T = {
   flat: { uz: '{r} xonali kvartira', ru: '{r}-комнатная квартира', en: '{r}-room flat' } as L,
   rooms: { uz: 'xonali', ru: 'комн.', en: 'rooms' } as L,
   floor: { uz: 'qavat', ru: 'эт.', en: 'fl.' } as L,
+  loginCode: { uz: 'Makon kabinetiga kirish kodi: {code}\nQurilma: {device}\nIP: {ip}\nKod {min} daqiqa amal qiladi. Kodni hech kimga bermang.\n\nSiz kiryapsizmi? Brauzer ekranidagi raqamni bosing. Ekranda raqamni ko‘rmasangiz, «Bu men emas»ni bosing.', ru: 'Код для входа в кабинет Makon: {code}\nУстройство: {device}\nIP: {ip}\nКод действует {min} мин. Никому его не сообщайте.\n\nЭто вы входите? Нажмите число, которое видите на экране браузера. Если числа перед вами нет, нажмите «Это не я».', en: 'Makon cabinet sign-in code: {code}\nDevice: {device}\nIP: {ip}\nThe code is valid for {min} min. Never share it.\n\nIs this you? Tap the number shown in your browser. If you see no number on your screen, tap «Not me».' } as L,
+  loginNo: { uz: '❌ Bu men emas', ru: '❌ Это не я', en: '❌ Not me' } as L,
+  loginApproved: { uz: '✅ Kirish tasdiqlandi ({device}). Brauzerga qayting.', ru: '✅ Вход подтверждён ({device}). Вернитесь в браузер.', en: '✅ Sign-in confirmed ({device}). Go back to the browser.' } as L,
+  loginDenied: { uz: '❌ Kirish rad etildi. Agar bu siz bo‘lmasangiz, kodni hech kimga bermang.', ru: '❌ Вход отклонён. Если это были не вы, никому не сообщайте код.', en: '❌ Sign-in declined. If it wasn’t you, never share the code.' } as L,
+  loginMismatch: { uz: '❌ Raqam mos kelmadi, kirish rad etildi. Agar bu siz bo‘lsangiz, brauzerda qaytadan boshlang.', ru: '❌ Число не совпало, вход отклонён. Если это были вы, начните вход в браузере заново.', en: '❌ The number did not match, sign-in declined. If it was you, start again in the browser.' } as L,
+  loginStale: { uz: 'Bu kirish so‘rovi eskirgan.', ru: 'Этот запрос на вход уже недействителен.', en: 'This sign-in request is no longer valid.' } as L,
+  cabinet: { uz: 'Rieltor va agentliklar kabineti: e’lonlar, mijozlar so‘rovlari va jamoa. Kompyuterda ham ochiladi.', ru: 'Кабинет риелтора и агентства: объявления, запросы клиентов и команда. Открывается и на компьютере.', en: 'Realtor and agency cabinet: listings, client requests and team. Works on a computer too.' } as L,
+  agencyInvite: { uz: '«{agency}» agentligi sizni Makon jamoasiga taklif qilmoqda. Taklifni kabinetda qabul qilishingiz mumkin.', ru: 'Агентство «{agency}» приглашает вас в команду Makon. Принять приглашение можно в кабинете.', en: 'The agency «{agency}» invites you to its Makon team. You can accept the invitation in the cabinet.' } as L,
+  agencyJoined: { uz: '{name} taklifni qabul qildi va endi jamoangizda.', ru: '{name} принял(а) приглашение и теперь в вашей команде.', en: '{name} accepted the invitation and is now in your team.' } as L,
+  agent: { uz: 'Agent', ru: 'Агент', en: 'An agent' } as L,
+  openCabinet: { uz: 'Kabinetni ochish', ru: 'Открыть кабинет', en: 'Open the cabinet' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
 };
+
+/** Templates other services may ask the bot to send by key (POST /internal/v1/broadcast { template, params, lang }). */
+export const TEMPLATES = ['agencyInvite', 'agencyJoined'] as const;
+export type Template = typeof TEMPLATES[number];
+
+/** A template in the recipient's language with {params} filled in (missing ones become empty, never "{x}"). */
+export function fill(template: Template, lang: Lang, params: Record<string, unknown> = {}): string {
+  const p: Record<string, string> = { ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v ?? '').slice(0, 120)])) };
+  if (template === 'agencyJoined' && !p.name?.trim()) p.name = T.agent[lang];
+  return T[template][lang].replace(/\{([a-z_]+)\}/g, (_, k: string) => p[k] ?? '');
+}
+
+/** True when url is on the same origin (scheme, host, port) as base; a prefix check would let https://cab.uz.evil.com through. */
+export function sameOrigin(url: unknown, base: string): boolean {
+  if (typeof url !== 'string' || !base) return false;
+  try { return new URL(url).origin === new URL(base).origin; } catch { return false; }
+}
 
 export type Listing = { id: number; rooms: number; area: number | null; floor: number | null; price_usd: number; district: string | null; market_delta_pct: number | null };
 

@@ -13,6 +13,7 @@ import { bool, int, oneOf, only, qOne, qStr, reqStr, str, strList, uuidParam } f
 const S = 'accounts';
 const F = ['FINANCE'];
 const METHODS = ['cash', 'transfer', 'card', 'click', 'payme', 'other'] as const;
+const METHOD_RU: Record<string, string> = { cash: 'Наличные', transfer: 'Перевод', card: 'Карта', click: 'Click', payme: 'Payme', other: 'Другое' };
 
 /** Recomputes the tariff a realtor profile shows from its active subscriptions. */
 export async function applyPlan(db: Pool | PoolClient, accountId: string) {
@@ -255,6 +256,7 @@ export function registerMoney(r: Router, pool: Pool) {
     staff(c.who, F);
     const rows = (await pool.query(`${PAY_SQL} ORDER BY x.paid_at DESC LIMIT 100000`)).rows;
     return csv('makon-payments.csv', [['paid_at', 'Дата'], ['first_name', 'Имя'], ['last_name', 'Фамилия'], ['username', 'Username'], ['agency', 'Агентство'],
-      ['plan', 'Тариф'], ['amount_uzs', 'Сумма, сум'], ['method', 'Способ'], ['status', 'Статус'], ['reference', 'Номер / ссылка'], ['note', 'Комментарий'], ['created_by_name', 'Внёс']], rows);
+      ['plan', 'Тариф'], ['amount_uzs', 'Сумма, сум'], ['method', 'Способ', METHOD_RU], ['status', 'Статус', { paid: 'Оплачен', refunded: 'Возврат' }],
+      ['reference', 'Номер / ссылка'], ['note', 'Комментарий'], ['created_by_name', 'Внёс']], rows);
   });
 }

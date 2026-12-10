@@ -6,7 +6,7 @@ import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
-import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
+import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool, uuidParam } from '../../lib/valid.ts';
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { registerComplexes } from './complexes.ts';
 import { getSettings, queueCandidate, registerSelection } from './selection.ts';
@@ -15,6 +15,7 @@ import { ingest, type IngestInput } from './ingest.ts';
 import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
 import { FRESH_DAYS, registerMine, startStaleWorker } from './mine.ts';
+import { bump, registerCabinet } from './cabinet.ts';
 
 /**
  * Listings: the flat catalogue (feed, filters, card, price history, market price), favourites,
@@ -142,7 +143,10 @@ r.get('/v1/listings/:id', async c => {
   const own = Boolean(row?.author_id && row.author_id === c.who.accountId);
   // Hidden listings stay visible only to their author (preview while on moderation).
   if (!row || (row.status === 'hidden' && !own)) throw new Fail('NOT_FOUND');
-  if (!own) await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
+  if (!own) {
+    await pool.query(`UPDATE listings.listing SET views = views + 1 WHERE id = $1`, [id]);
+    if (row.author_id) await bump(pool, id, 'views');
+  }
   // Clients never see where a listing was collected from (channel, site, link): only dates and prices.
   const posts = (await pool.query(`SELECT posted_at, price_usd, text FROM listings.post WHERE listing_id = $1 ORDER BY posted_at DESC LIMIT 20`, [id])).rows;
   const fav = await favSet(c.who.accountId, [id]);
@@ -164,7 +168,8 @@ r.post('/v1/listings/:id/contact', async c => {
   const row = (await pool.query(`SELECT l.contact_phone, l.contact_tg, l.owner_kind, a.name AS agent_name, a.phone AS agent_phone, a.telegram AS agent_tg
     FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status = 'active'`, [id])).rows[0];
   if (!row) throw new Fail('NOT_FOUND');
-  await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  const fresh = await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  if (fresh.rowCount) await bump(pool, id, 'contacts');
   // Realtor listings go through our realtor; an owner's listing gives the owner's own contact.
   if (row.agent_name) return ok({ phone: row.agent_phone, telegram: row.agent_tg, owner_kind: row.owner_kind, name: row.agent_name });
   return ok({ phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind, name: null });
@@ -212,7 +217,8 @@ r.put('/v1/me/favorites/:id', async c => {
   const id = idParam(c.params.id);
   const exists = (await pool.query(`SELECT 1 FROM listings.listing WHERE id = $1 AND status = 'active'`, [id])).rowCount;
   if (!exists) throw new Fail('NOT_FOUND');
-  await pool.query(`INSERT INTO listings.favorite (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  const fresh = await pool.query(`INSERT INTO listings.favorite (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+  if (fresh.rowCount) await bump(pool, id, 'favorites');
   return noContent();
 });
 r.delete('/v1/me/favorites/:id', async c => {
@@ -398,7 +404,7 @@ r.post('/v1/admin/duplicates/:id/resolve', async c => {
 });
 
 r.get('/v1/admin/districts', async c => {
-  staff(c.who, ['ANALYST', 'MODERATOR']);
+  staff(c.who); // reference data: every staff role reads it (filters, collections); only ANALYST changes it
   const rows = (await pool.query(`SELECT d.*, (SELECT count(*) FROM listings.listing l WHERE l.district_id = d.id AND l.status = 'active')::int AS active_listings,
     (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY price_usd)) FROM listings.listing l WHERE l.district_id = d.id AND l.status = 'active' AND l.rooms = 2) AS median_2k
     FROM listings.district d ORDER BY d.id`)).rows;
@@ -500,8 +506,8 @@ r.get('/v1/admin/export/listings.csv', async c => {
       l.first_seen_at, l.last_seen_at
     FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
     WHERE l.first_seen_at > now() - make_interval(days => $1) ORDER BY l.id DESC LIMIT 50000`, [n])).rows;
-  return csv(`makon-listings-${n}d.csv`, [['id', 'ID'], ['status', 'Статус'], ['rooms', 'Комнат'], ['area', 'Площадь'], ['floor', 'Этаж'], ['floors', 'Этажность'],
-    ['price_usd', 'Цена $'], ['district', 'Район'], ['landmark', 'Ориентир'], ['owner_kind', 'Кто сдаёт'], ['commission_pct', 'Комиссия %'],
+  return csv(`makon-listings-${n}d.csv`, [['id', 'ID'], ['status', 'Статус', { active: 'Активно', hidden: 'Скрыто', archived: 'В архиве', pending: 'На проверке', rented: 'Сдано', draft: 'Черновик' }], ['rooms', 'Комнат', { 0: 'Студия' }], ['area', 'Площадь'], ['floor', 'Этаж'], ['floors', 'Этажность'],
+    ['price_usd', 'Цена $'], ['district', 'Район'], ['landmark', 'Ориентир'], ['owner_kind', 'Кто сдаёт', { owner: 'Хозяин', verified: 'Хозяин (проверен)', realtor: 'Риелтор', unknown: 'Не ясно' }], ['commission_pct', 'Комиссия %'],
     ['market_price_usd', 'Рынок $'], ['market_delta_pct', 'От рынка %'], ['suspicious', 'Подозрительное'], ['views', 'Просмотры'], ['posts', 'Постов'],
     ['channels', 'Каналы'], ['contacts', 'Открытий контакта'], ['favorites', 'В избранном'], ['first_seen_at', 'Появилось'], ['last_seen_at', 'Последний пост']], rows);
 });
@@ -510,6 +516,8 @@ registerComplexes(r, pool);
 registerAgents(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
+// cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id
+registerCabinet(r, pool, { card, accountsUrl, internalToken });
 registerMine(r, pool, { card, accountsUrl, internalToken });
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
@@ -555,7 +563,10 @@ r.get('/internal/v1/districts', async () => ok({ items: await districts() }));
 r.post('/internal/v1/listings/lookup', async c => {
   const b = await c.json();
   const ids = intList(b, 'ids', { min: 1, maxItems: 200 })!;
-  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE l.id = ANY($1::bigint[])`, [ids])).rows;
+  // author_id: only that account's own listings (not deleted) come back, e.g. for a radar offer
+  const author = b.author_id === undefined ? null : uuidParam(reqStr(b, 'author_id', { max: 40 }), 'author_id');
+  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE l.id = ANY($1::bigint[])
+    AND ($2::uuid IS NULL OR (l.author_id = $2 AND l.hidden_reason IS DISTINCT FROM 'deleted'))`, [ids, author])).rows;
   return ok({ items: await Promise.all(rows.map(x => card(x, c.lang, new Set()))) });
 });
 

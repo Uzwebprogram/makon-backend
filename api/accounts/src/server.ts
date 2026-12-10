@@ -10,6 +10,8 @@ import { normalizePhone, verifyContact, verifyInitData, type TelegramUser } from
 import { callService } from '../../lib/internal.ts';
 import { attribute, registerGrowth, startCampaignWorker } from './growth.ts';
 import { registerMoney, startExpiryWorker } from './money.ts';
+import { codePepper, registerWeb } from './web.ts';
+import { registerAgency } from './agency.ts';
 
 /**
  * Accounts: Telegram sign-in for the mini-app (clients, owners, realtors), profiles, realtor
@@ -157,14 +159,16 @@ r.post('/v1/me/realtor-application', async c => {
 
 // ---- admin: clients -------------------------------------------------------------------------
 r.get('/v1/admin/clients', async c => {
-  // FINANCE searches accounts to record a subscription or a payment
+  // FINANCE may search too (to pick the account for a subscription or payment), but only sees who it is.
   staff(c.who, [...SUPPORT, 'FINANCE']);
+  const full = c.who.roles.includes('ADMIN') || c.who.roles.some(x => SUPPORT.includes(x));
+  const cols = full ? ACCOUNT_COLS : 'a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.kind, a.status';
   const { limit, offset } = paging(c.query);
   const q = qStr(c.query, 'q')?.replace(/^@/, '') || undefined; // "@username" as typed in the search box
   const status = qOne(c.query, 'status', ['active', 'blocked'] as const);
   const kind = qOne(c.query, 'kind', ['client', 'owner', 'realtor'] as const);
   const rows = (await pool.query(
-    `SELECT count(*) OVER()::int AS _total, ${ACCOUNT_COLS} FROM accounts.account a
+    `SELECT count(*) OVER()::int AS _total, ${cols} FROM accounts.account a
      WHERE ($1::text IS NULL OR lower(a.first_name || ' ' || a.last_name || ' ' || coalesce(a.username, '')) LIKE '%' || lower($1) || '%' OR a.telegram_id::text = $1)
        AND ($2::text IS NULL OR a.status = $2) AND ($3::text IS NULL OR a.kind = $3)
      ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5`, [q ?? null, status ?? null, kind ?? null, limit + 1, offset])).rows;
@@ -258,8 +262,10 @@ r.get('/v1/admin/export/clients.csv', async c => {
       r.agency, r.verification, r.plan, a.created_at, a.last_seen_at,
       (SELECT count(*) FROM accounts.activity_day x WHERE x.account_id = a.id) AS active_days
     FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id ORDER BY a.created_at DESC LIMIT 100000`)).rows;
-  return csv('makon-clients.csv', [['id', 'ID'], ['username', 'Username'], ['first_name', 'Имя'], ['last_name', 'Фамилия'], ['lang', 'Язык'], ['kind', 'Тип'],
-    ['status', 'Статус'], ['notify_mode', 'Уведомления'], ['agency', 'Агентство'], ['verification', 'Проверка'], ['plan', 'Тариф'],
+  return csv('makon-clients.csv', [['id', 'ID'], ['username', 'Username'], ['first_name', 'Имя'], ['last_name', 'Фамилия'],
+    ['lang', 'Язык', { uz: 'Узбекский', ru: 'Русский', en: 'Английский' }], ['kind', 'Тип', { client: 'Клиент', owner: 'Хозяин', realtor: 'Риелтор' }],
+    ['status', 'Статус', { active: 'Активен', blocked: 'Заблокирован' }], ['notify_mode', 'Уведомления', { now: 'Сразу', digest: 'Утром и вечером', off: 'Выключены' }],
+    ['agency', 'Агентство'], ['verification', 'Проверка', { pending: 'На проверке', verified: 'Проверен', rejected: 'Отклонён' }], ['plan', 'Тариф', { free: 'Бесплатный', paid: 'Профи' }],
     ['created_at', 'Регистрация'], ['last_seen_at', 'Последний вход'], ['active_days', 'Активных дней']], rows);
 });
 
@@ -312,13 +318,33 @@ r.get('/internal/v1/accounts/:id', async (c: Ctx) => {
 r.post('/internal/v1/accounts/lookup', async c => {
   const b = await c.json();
   const ids = strList(b, 'ids', { maxItems: 200 })!;
-  const rows = (await pool.query(`SELECT a.id, a.first_name, a.last_name, a.username, a.kind, a.rating, r.agency, r.verification, r.plan, r.phone, p.offers_per_day
+  // phone: the realtor profile's number; contact_phone: the account's own confirmed number (a client's contact)
+  const rows = (await pool.query(`SELECT a.id, a.first_name, a.last_name, a.username, a.kind, a.rating, r.agency, r.verification, r.plan, r.phone, p.offers_per_day,
+      CASE WHEN a.phone_verified_at IS NOT NULL THEN a.phone END AS contact_phone
     FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id LEFT JOIN accounts.plan p ON p.code = r.plan WHERE a.id = ANY($1::uuid[])`, [ids])).rows;
   return ok({ items: rows });
 });
 
 registerGrowth(r, pool, { botUrl, internalToken, appLink });
 registerMoney(r, pool);
+
+// ---- кабинет риелтора/агентства (web) ----------------------------------------------------------
+const cabinetUrl = url('CABINET_URL', '');
+const telegramLoginClient = optional('TELEGRAM_LOGIN_CLIENT_ID');
+registerWeb(r, pool, {
+  privateKey, accessTtl: integer('WEB_ACCESS_TTL_SECONDS', 900, 60, 3600), sessionDays: integer('WEB_SESSION_DAYS', 30, 1, 180),
+  pepper: codePepper(internalToken, optional('WEB_CODE_PEPPER')), botToken, botUrl, internalToken, initMaxAge, devLogin,
+  limits: { perIpHour: integer('WEB_LOGIN_PER_IP_PER_HOUR', 20, 1, 1_000_000), perAccount15m: integer('WEB_LOGIN_PER_ACCOUNT_PER_15M', 5, 1, 1000) },
+  // Telegram Login (@BotFather → Login Widget): Client ID and Secret; the id_token's audience is the bot's numeric id (the part of the token before ':')
+  telegramLogin: telegramLoginClient ? {
+    clientId: telegramLoginClient, clientSecret: optional('TELEGRAM_LOGIN_CLIENT_SECRET'),
+    audience: optional('TELEGRAM_LOGIN_AUDIENCE', botToken.split(':')[0] || telegramLoginClient),
+  } : null,
+  cabinetUrl,
+  botUsername: optional('TELEGRAM_BOT_USERNAME', /t\.me\/([A-Za-z0-9_]+)/.exec(appLink)?.[1] ?? ''),
+  loadAccount, me,
+});
+registerAgency(r, pool, { botUrl, internalToken, cabinetUrl, invitesPerDay: integer('AGENCY_INVITES_PER_DAY', 20, 1, 1000) });
 
 const server = serve({ port: integer('PORT', 3100, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
 const stopCampaigns = startCampaignWorker(pool, botUrl, internalToken);

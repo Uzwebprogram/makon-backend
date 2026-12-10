@@ -211,11 +211,14 @@ r.get('/v1/requests/feed', async c => {
   const who = customer(c.who);
   const isRealtor = c.who.accountKind === 'realtor';
   const { limit, offset } = paging(c.query);
-  const rows = (await pool.query(`SELECT r.id, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.owners_only, r.created_at
+  const rows = (await pool.query(`SELECT r.id, r.deal, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.owners_only, r.created_at,
+      (SELECT count(*) FROM radar.offer o WHERE o.request_id = r.id)::int AS offers,
+      (SELECT array_agg(o.listing_id) FILTER (WHERE o.listing_id IS NOT NULL) FROM radar.offer o WHERE o.request_id = r.id AND o.from_account_id = $1) AS my_listing_ids,
+      EXISTS (SELECT 1 FROM radar.offer o WHERE o.request_id = r.id AND o.from_account_id = $1) AS offered
     FROM radar.request r WHERE r.status = 'active' AND r.account_id <> $1 AND ($2 = false OR r.owners_only = false)
     ORDER BY r.created_at DESC LIMIT $3 OFFSET $4`, [who, isRealtor, limit + 1, offset])).rows;
   // Only the request parameters are shown; the client's name and number stay hidden.
-  return ok(page(rows.map(x => ({ ...x, move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null })), limit, offset));
+  return ok(page(rows.map(x => ({ ...x, my_listing_ids: (x.my_listing_ids ?? []).map(Number), move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null })), limit, offset));
 });
 r.post('/v1/requests/:id/offers', async c => {
   const who = customer(c.who);
@@ -235,9 +238,10 @@ r.post('/v1/requests/:id/offers', async c => {
   }
   let snapshot: unknown = null;
   if (listingId) {
-    const res = await callService<{ items: unknown[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, body: { ids: [listingId] } });
+    // only one's own listing can be offered: listings returns it only when the sender is its author
+    const res = await callService<{ items: unknown[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, requestId: c.requestId, body: { ids: [listingId], author_id: who } });
     snapshot = res.items[0] ?? null;
-    if (!snapshot) throw new Fail('VALIDATION_ERROR', { field: 'listing_id' });
+    if (!snapshot) throw new Fail('FORBIDDEN', { field: 'listing_id', reason: 'not_own_listing' });
   }
   return tx(pool, async db => {
     const req = (await db.query(`SELECT id, account_id, owners_only, status FROM radar.request WHERE id = $1 FOR UPDATE`, [id])).rows[0];
@@ -254,8 +258,26 @@ r.post('/v1/requests/:id/offers', async c => {
 });
 r.get('/v1/me/sent-offers', async c => {
   const who = customer(c.who);
-  const rows = (await pool.query(`SELECT id, request_id, from_kind, listing_id, status, created_at FROM radar.offer WHERE from_account_id = $1 ORDER BY created_at DESC LIMIT 100`, [who])).rows;
-  return ok({ items: rows });
+  const status = qOne(c.query, 'status', ['new', 'seen', 'open', 'declined'] as const);
+  const rows = (await pool.query(`SELECT o.id, o.request_id, o.from_kind, o.listing_id, o.listing_snapshot, o.message, o.status, o.created_at, o.updated_at,
+      r.account_id AS client_id, r.deal, r.district_ids, r.rooms, r.price_min, r.price_max, r.move_in, r.household, r.status AS request_status
+    FROM radar.offer o JOIN radar.request r ON r.id = o.request_id
+    WHERE o.from_account_id = $1 AND ($2::text IS NULL OR o.status = $2) ORDER BY o.created_at DESC LIMIT 200`, [who, status ?? null])).rows;
+  // The client's contact is shown only after they answered «Интересно» (TZ: contacts open on both sides).
+  // one batch lookup for every client with an open offer (shown without contact if accounts does not answer)
+  const people = await lookupAccounts(rows.filter(x => x.status === 'open').map(x => x.client_id as string));
+  const contacts = new Map([...people].map(([id, a]) => [id, { telegram: a.username ? '@' + a.username : null, phone: a.contact_phone ?? null, name: a.first_name || null }]));
+  const counts = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.offer WHERE from_account_id = $1 GROUP BY 1`, [who])).rows.map(x => [x.status, x.n]));
+  return ok({
+    counts,
+    items: rows.map(x => ({
+      id: x.id, request_id: x.request_id, from_kind: x.from_kind, status: x.status, message: x.message, created_at: x.created_at, updated_at: x.updated_at,
+      listing_id: x.listing_id === null ? null : Number(x.listing_id), listing: x.listing_snapshot,
+      request: { deal: x.deal, district_ids: x.district_ids, rooms: x.rooms, price_min: x.price_min, price_max: x.price_max, status: x.request_status,
+        move_in: x.move_in ? new Date(x.move_in).toISOString().slice(0, 10) : null, household: x.household },
+      contact: x.status === 'open' ? contacts.get(x.client_id) ?? null : null,
+    })),
+  });
 });
 
 // ---- admin ----------------------------------------------------------------------------------
