@@ -2,6 +2,7 @@ import type { Source } from '../../lib/sources.ts';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { enqueue } from '../../lib/outbox.ts';
+import { applyPriceCheck } from './pricecheck.ts';
 import { assignAgents } from './agents.ts';
 import { DUP, dupScore, simhash } from './dedup.ts';
 import { findComplex } from './complexes.ts';
@@ -74,6 +75,7 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
       hidden_reason = CASE WHEN status = 'hidden' AND hidden_reason = 'no_photo' AND cardinality($4::text[]) > 0 THEN NULL ELSE hidden_reason END
       WHERE id = $1`, [id, x.price_usd, x.posted_at, x.photos]);
     await recompute(db, id);
+    await applyPriceCheck(db, [id]);
     return { listing_id: id, outcome: 'repost', duplicate_of: null };
   }
 
@@ -103,10 +105,13 @@ export async function ingest(db: PoolClient, x: IngestInput): Promise<{ listing_
   }
   await recompute(db, id);
   if (ownerKind === 'realtor') await assignAgents(db, [id]);
+  await applyPriceCheck(db, [id]);
   const snap = (await db.query(
-    `SELECT l.id, l.deal, l.rooms, l.area, l.floor, l.price_usd, l.district_id, d.slug AS district, l.owner_kind, l.market_delta_pct, l.suspicious, l.photos[1] AS photo
+    `SELECT l.id, l.deal, l.rooms, l.area, l.floor, l.price_usd, l.district_id, d.slug AS district, l.owner_kind, l.market_delta_pct, l.suspicious, l.shared, l.status, l.photos[1] AS photo
      FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id WHERE l.id = $1`, [id])).rows[0];
-  if (!snap.suspicious && !noPhoto) await enqueue(db, 'listings', 'listing.created', { ...snap, id, area: snap.area === null ? null : Number(snap.area) });
+  // Radar gets only what clients can see: has photos, not held for a price check, not a room share priced per person
+  const { shared, status, ...pub } = snap;
+  if (!snap.suspicious && !shared && !noPhoto && status === 'active') await enqueue(db, 'listings', 'listing.created', { ...pub, id, area: pub.area === null ? null : Number(pub.area) });
   return { listing_id: id, outcome: 'created', duplicate_of: duplicateOf };
 }
 

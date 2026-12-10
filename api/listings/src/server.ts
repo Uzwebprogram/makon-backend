@@ -4,10 +4,12 @@ import { integer, required, url } from '../../lib/env.ts';
 import { clientPhoto } from '../../lib/imgtoken.ts';
 import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
+import { log } from '../../lib/log.ts';
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool, uuidParam } from '../../lib/valid.ts';
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
+import { applyPriceCheck, registerPriceCheck } from './pricecheck.ts';
 import { registerComplexes } from './complexes.ts';
 import { getSettings, queueCandidate, registerSelection } from './selection.ts';
 import { registerCollections } from './collections.ts';
@@ -40,7 +42,7 @@ async function districts() {
 const dname = (d: Record<string, any> | undefined, lang: Lang) => d ? d['name_' + lang] : null;
 
 const CARD_COLS = `l.id, l.status, l.deal, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.district_id, l.landmark, l.owner_kind, l.commission_pct, l.lat, l.lng,
-  l.photos, l.market_price_usd, l.market_delta_pct, l.market_sample, l.suspicious, l.first_seen_at, l.last_seen_at,
+  l.photos, l.market_price_usd, l.market_delta_pct, l.market_sample, l.suspicious, l.shared, l.price_check, l.first_seen_at, l.last_seen_at,
   (SELECT count(DISTINCT p.channel) FROM listings.post p WHERE p.listing_id = l.id)::int AS channels`;
 
 async function card(row: Record<string, any>, lang: Lang, fav: Set<number>) {
@@ -58,7 +60,9 @@ async function card(row: Record<string, any>, lang: Lang, fav: Set<number>) {
     // Opaque proxy paths: clients must not learn which site or channel a flat came from.
     photo: clientPhoto(row.photos?.[0]), photos: (row.photos ?? []).map((p: string) => clientPhoto(p)),
     market: { delta_pct: row.market_delta_pct, price_usd: row.market_price_usd, sample: row.market_sample, label: marketLabel(row.market_delta_pct) },
-    suspicious: row.suspicious, channels: row.channels, duplicates: Math.max(0, (row.channels ?? 1) - 1),
+    suspicious: row.suspicious, channels: row.channels,
+    // room share: the price is per person (a bed or a room in a shared flat)
+    shared: Boolean(row.shared), duplicates: Math.max(0, (row.channels ?? 1) - 1),
     first_seen_at: row.first_seen_at, is_favorite: fav.has(Number(row.id)),
   };
 }
@@ -162,17 +166,40 @@ r.get('/v1/listings/:id', async c => {
   });
 });
 
-r.post('/v1/listings/:id/contact', async c => {
-  const who = customer(c.who);
-  const id = idParam(c.params.id);
+/**
+ * The contact a client gets for a listing: our realtor for realtor listings, the owner's own otherwise. With
+ * `reveal` the opening is recorded (counted in stats). Null when the listing is gone.
+ */
+async function contactOf(id: number, who: string, reveal: boolean) {
   const row = (await pool.query(`SELECT l.contact_phone, l.contact_tg, l.owner_kind, a.name AS agent_name, a.phone AS agent_phone, a.telegram AS agent_tg
     FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status = 'active'`, [id])).rows[0];
-  if (!row) throw new Fail('NOT_FOUND');
-  const fresh = await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
-  if (fresh.rowCount) await bump(pool, id, 'contacts');
+  if (!row) return null;
+  if (reveal) {
+    const fresh = await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
+    if (fresh.rowCount) await bump(pool, id, 'contacts');
+  }
   // Realtor listings go through our realtor; an owner's listing gives the owner's own contact.
-  if (row.agent_name) return ok({ phone: row.agent_phone, telegram: row.agent_tg, owner_kind: row.owner_kind, name: row.agent_name });
-  return ok({ phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind, name: null });
+  if (row.agent_name) return { phone: row.agent_phone, telegram: row.agent_tg, owner_kind: row.owner_kind, name: row.agent_name };
+  return { phone: row.contact_phone, telegram: row.contact_tg, owner_kind: row.owner_kind, name: null };
+}
+r.post('/v1/listings/:id/contact', async c => {
+  const who = customer(c.who);
+  const contact = await contactOf(idParam(c.params.id), who, true);
+  if (!contact) throw new Fail('NOT_FOUND');
+  return ok(contact);
+});
+// Radar auto offers: contacts of the offered listings once the client said «Интересно».
+r.post('/internal/v1/listings/contacts', async c => {
+  const b = await c.json();
+  const ids = intList(b, 'ids', { min: 1, maxItems: 100 })!;
+  const who = uuidParam(reqStr(b, 'account_id', { max: 40 }), 'account_id');
+  const reveal = b.reveal === true;
+  const items: Record<string, unknown>[] = [];
+  for (const id of ids) {
+    const contact = await contactOf(id, who, reveal);
+    if (contact) items.push({ listing_id: id, ...contact });
+  }
+  return ok({ items });
 });
 
 r.post('/v1/listings/:id/reports', async c => {
@@ -244,6 +271,8 @@ r.get('/v1/admin/listings', async c => {
   const rooms = qInt(c.query, 'rooms', 0, 10);
   if (rooms !== undefined) add('l.rooms = $?', rooms);
   if (c.query.get('suspicious') === '1') where.push('l.suspicious');
+  const priceCheck = qOne(c.query, 'price_check', ['pending', 'approved', 'rejected'] as const);
+  if (priceCheck) add('l.price_check = $?', priceCheck);
   const moderation = qOne(c.query, 'moderation', ['pending', 'approved', 'rejected'] as const);
   if (moderation) add('l.moderation = $?', moderation);
   if (c.query.get('own') === '1') where.push('l.author_id IS NOT NULL');
@@ -251,12 +280,13 @@ r.get('/v1/admin/listings', async c => {
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
-  const rows = (await pool.query(`SELECT ${CARD_COLS}, l.views, l.hidden_reason, d.name_ru AS district_name,
+  const rows = (await pool.query(`SELECT ${CARD_COLS}, l.views, l.hidden_reason, d.name_ru AS district_name, left(coalesce(l.description, ''), 200) AS text_preview,
       (SELECT count(*) FROM listings.report rp WHERE rp.listing_id = l.id AND rp.status = 'open')::int AS open_reports
     FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
     WHERE ${where.join(' AND ')} ORDER BY l.first_seen_at DESC, l.id DESC LIMIT $${args.length - 1} OFFSET $${args.length}`, args)).rows;
   const total = Number((await pool.query(`SELECT count(*) FROM listings.listing l WHERE ${where.join(' AND ')}`, totalArgs)).rows[0].count);
-  return ok(page(rows.map(x => ({ ...x, id: Number(x.id), area: x.area === null ? null : Number(x.area) })), limit, offset, { total }));
+  const pricePending = Number((await pool.query(`SELECT count(*) FROM listings.listing WHERE price_check = 'pending'`)).rows[0].count);
+  return ok(page(rows.map(x => ({ ...x, id: Number(x.id), area: x.area === null ? null : Number(x.area) })), limit, offset, { total, price_pending: pricePending }));
 });
 
 r.get('/v1/admin/listings/:id', async c => {
@@ -514,6 +544,7 @@ r.get('/v1/admin/export/listings.csv', async c => {
 
 registerComplexes(r, pool);
 registerAgents(r, pool);
+registerPriceCheck(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
 // cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id
@@ -565,9 +596,14 @@ r.post('/internal/v1/listings/lookup', async c => {
   const ids = intList(b, 'ids', { min: 1, maxItems: 200 })!;
   // author_id: only that account's own listings (not deleted) come back, e.g. for a radar offer
   const author = b.author_id === undefined ? null : uuidParam(reqStr(b, 'author_id', { max: 40 }), 'author_id');
-  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE l.id = ANY($1::bigint[])
+  const rows = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.author_id IS NULL AS collected FROM listings.listing l WHERE l.id = ANY($1::bigint[])
     AND ($2::uuid IS NULL OR (l.author_id = $2 AND l.hidden_reason IS DISTINCT FROM 'deleted'))`, [ids, author])).rows;
-  return ok({ items: await Promise.all(rows.map(x => card(x, c.lang, new Set()))) });
+  // with_text (Radar scoring): the listing text, contacts masked, and whether it was collected (parsers, channels) or posted in the app
+  const withText = b.with_text === true;
+  return ok({ items: await Promise.all(rows.map(async x => ({
+    ...await card(x, c.lang, new Set()),
+    ...(withText ? { description: maskContacts(x.description ?? null), collected: x.collected } : {}),
+  }))) });
 });
 
 const server = serve({ port: integer('PORT', 3200, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
@@ -575,6 +611,8 @@ const stopOutbox = startDispatcher(pool, S, async ev => {
   await callService(radarUrl, '/internal/v1/events', { token: internalToken, body: { id: ev.id, topic: ev.topic, payload: ev.payload } });
 });
 // Market prices drift as listings come and go: refresh all once an hour.
-const hourly = setInterval(() => { recompute(pool).catch(() => {}); }, 3600_000);
+const hourly = setInterval(() => { recompute(pool).then(() => applyPriceCheck(pool)).catch(() => {}); }, 3600_000);
+// once at start: mark room shares and hold back suspiciously cheap listings collected before the price check existed
+recompute(pool).then(() => applyPriceCheck(pool)).then(n => n && log('info', 'price check: listings held for a moderator', { count: n })).catch(err => log('warn', 'price check failed', { error: String(err) }));
 const stopStale = startStaleWorker(pool);
 onShutdown(server, async () => { stopOutbox(); stopStale(); clearInterval(hourly); await pool.end(); });
