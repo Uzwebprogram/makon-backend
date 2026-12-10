@@ -22,6 +22,8 @@ export type FlatKey = {
   rooms: number | null; district_id: number | null; area: number | null; floor: number | null; floors: number | null;
   price_usd: number | null; phone_hash: string | null; lat: number | null; lng: number | null;
   text_hash: bigint | null; source: string | null;
+  /** A catalogue flat: every site/channel it was posted on (the same-site rule for texts checks these). */
+  sources?: string[] | null;
 };
 export type DupResult = { score: number; reasons: string[] };
 
@@ -66,6 +68,9 @@ export function hamming(a: bigint, b: bigint): number {
   return n;
 }
 
+const sameSite = (a: FlatKey, b: FlatKey) =>
+  a.source === b.source || Boolean(a.source && b.sources?.includes(a.source)) || Boolean(b.source && a.sources?.includes(b.source));
+
 export function dupScore(a: FlatKey, b: FlatKey): DupResult {
   if (!known(a.rooms) || !known(b.rooms) || Number(a.rooms) !== Number(b.rooms)) return NO;
   const sameDistrict = known(a.district_id) && known(b.district_id) && a.district_id === b.district_id;
@@ -82,9 +87,10 @@ export function dupScore(a: FlatKey, b: FlatKey): DupResult {
   let s = 0;
   const why: string[] = [];
   const add = (v: number, r: string) => { s += v; why.push(r); };
-  if (a.phone_hash && b.phone_hash && a.phone_hash === b.phone_hash) add(0.6, 'тот же телефон');
+  // a realtor's phone is on many flats: it needs one more matching sign to make a duplicate
+  if (a.phone_hash && b.phone_hash && a.phone_hash === b.phone_hash) add(0.45, 'тот же телефон');
   // the same text counts across sites only: one site's template texts look alike for different flats
-  if (a.text_hash !== null && b.text_hash !== null && a.source !== b.source) {
+  if (a.text_hash !== null && b.text_hash !== null && !sameSite(a, b)) {
     const d = hamming(a.text_hash, b.text_hash);
     if (d <= 6) add(0.5, 'тот же текст'); else if (d <= 12) add(0.25, 'похожий текст');
   }
@@ -101,10 +107,12 @@ export function dupScore(a: FlatKey, b: FlatKey): DupResult {
 }
 
 /** The best match of a list, or null when nothing reaches the suspect level. */
-export function bestMatch<T extends FlatKey>(c: FlatKey, list: T[]): { match: T; score: number; reasons: string[] } | null {
+export function bestMatch<T extends FlatKey & { capped?: boolean }>(c: FlatKey, list: T[]): { match: T; score: number; reasons: string[] } | null {
   let best: { match: T; score: number; reasons: string[] } | null = null;
   for (const k of list) {
     const r = dupScore(c, k);
+    // an ad that is itself waiting for staff (or was rejected) can make a suspect, never a sure duplicate
+    if (k.capped && r.score >= DUP.duplicate) r.score = Math.round((DUP.duplicate - 0.01) * 100) / 100;
     if (r.score >= DUP.suspect && (!best || r.score > best.score)) best = { match: k, ...r };
   }
   return best;

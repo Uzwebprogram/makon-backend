@@ -70,3 +70,20 @@ test('bestMatch picks the highest score and ignores weak ones', () => {
   assert.equal(bestMatch(flat, [weak, strong])!.match.id, 2);
   assert.equal(bestMatch(flat, [weak]), null);
 });
+
+test('a shared phone alone is not enough: a realtor posts many flats', () => {
+  const a = { ...flat, phone_hash: 'p1', text_hash: null, lat: null, lng: null, area: null, floor: null, floors: null };
+  const r = dupScore(a, { ...a, source: 'joymee', price_usd: 700 });
+  assert.ok(r.score < DUP.duplicate, String(r.score));
+});
+
+test('text matching a catalogue flat posted on the same site does not count', () => {
+  const cat = { ...flat, source: null, sources: ['olx', 'telegram'] };
+  assert.ok(!dupScore(flat, cat).reasons.includes('тот же текст'));
+  assert.ok(dupScore({ ...flat, source: 'uybor' }, cat).reasons.includes('тот же текст'));
+});
+
+test('a match that waits for staff or was rejected can only make a suspect', () => {
+  const m = bestMatch(flat, [{ ...flat, source: 'uybor', capped: true }])!;
+  assert.ok(m.score < DUP.duplicate && m.score >= DUP.suspect, String(m.score));
+});

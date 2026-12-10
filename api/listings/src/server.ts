@@ -289,8 +289,11 @@ r.patch('/v1/admin/listings/:id', async c => {
   const keys = Object.keys(set);
   if (!keys.length) throw new Fail('VALIDATION_ERROR', { field: 'body', reason: 'empty' });
   return tx(pool, async db => {
-    const before = (await db.query(`SELECT ${keys.join(', ')} FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+    const before = (await db.query(`SELECT ${keys.join(', ')}, floor AS _floor, floors AS _floors FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
     if (!before) throw new Fail('NOT_FOUND');
+    const floor = 'floor' in set ? set.floor : before._floor, floors = 'floors' in set ? set.floors : before._floors;
+    if (floor !== null && floors !== null && Number(floor) > Number(floors)) throw new Fail('VALIDATION_ERROR', { field: 'floor', reason: 'above_floors' });
+    delete before._floor; delete before._floors;
     await db.query(`UPDATE listings.listing SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [id, ...keys.map(k => set[k])]);
     await recompute(db, id);
     if ('owner_kind' in set) await assignAgents(db, [id]);
@@ -306,8 +309,11 @@ const hide = (hidden: boolean) => async (c: Ctx) => {
   if (hidden) only(b, ['reason']);
   const reason = hidden ? reqStr(b, 'reason', { max: 300 }) : null;
   return tx(pool, async db => {
-    const u = await db.query(`UPDATE listings.listing SET status = $2, hidden_reason = $3, updated_at = now() WHERE id = $1 AND status <> 'archived' RETURNING id`, [id, hidden ? 'hidden' : 'active', reason]);
-    if (!u.rowCount) throw new Fail('NOT_FOUND');
+    const cur = (await db.query(`SELECT status, moderation FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+    if (!cur || cur.status === 'archived') throw new Fail('NOT_FOUND');
+    // an own listing goes to the feed only through moderation («Одобрить»), never by «Вернуть в ленту»
+    if (!hidden && cur.moderation && cur.moderation !== 'approved') throw new Fail('CONFLICT', { field: 'moderation', reason: cur.moderation });
+    await db.query(`UPDATE listings.listing SET status = $2, hidden_reason = $3, updated_at = now() WHERE id = $1`, [id, hidden ? 'hidden' : 'active', reason]);
     await audit(db, S, c, hidden ? 'listing.hide' : 'listing.unhide', 'listing', id, { reason });
     return ok({ id, status: hidden ? 'hidden' : 'active' });
   });

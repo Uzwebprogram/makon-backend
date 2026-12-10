@@ -57,7 +57,7 @@ def to_found(ad: dict, districts: list[dict], rate: float | None = None, deal: s
         "price_usd": round(price) if price else usd(to_float(ad.get("price")), (ad.get("priceCurrency") or "").upper(), rate),
         "district_id": district_id([_name(ad.get("district")), ad.get("address"), desc], districts),
         "owner_kind": OWNER.get(((ad.get("user") or {}).get("role") or ""), "unknown"),
-        "views": to_int(ad.get("views")), "lat": ad.get("lat"), "lng": ad.get("lng"),
+        "views": to_int(ad.get("views")), "lat": to_float(ad.get("lat")), "lng": to_float(ad.get("lng")),
     })
     return finish(f, payload, f"{title}\n{desc}")
 

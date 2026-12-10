@@ -21,6 +21,8 @@ import { ingest, phoneHash, type IngestInput } from './ingest.ts';
  */
 const S = 'listings';
 const VIEW = ['ANALYST', 'MODERATOR'];
+/** Who decides on single ads (publish a rejected one, «Это дубль» / «Разные квартиры»): the Парсеры page belongs to analysts. */
+const DECIDE = ['ANALYST', 'MODERATOR'];
 const SITES = LISTING_SITES;
 type Site = ListingSite;
 type Db = Pool | PoolClient;
@@ -81,6 +83,7 @@ export async function queueCandidate(db: PoolClient, x: IngestInput, views: numb
       payload = CASE WHEN candidate.status = 'duplicate' THEN NULL ELSE EXCLUDED.payload END,
       url = CASE WHEN candidate.status = 'duplicate' THEN NULL ELSE EXCLUDED.url END,
       photos = EXCLUDED.photos, posted_at = EXCLUDED.posted_at, text_hash = coalesce(EXCLUDED.text_hash, candidate.text_hash),
+      floors = EXCLUDED.floors, lat = EXCLUDED.lat, lng = EXCLUDED.lng,
       status = CASE WHEN candidate.status = 'rejected' AND candidate.price_usd IS DISTINCT FROM EXCLUDED.price_usd THEN 'pending' ELSE candidate.status END`,
     [src, x.message_id, x.url ?? null, JSON.stringify(x), views, x.rooms, x.district_id, x.area, x.floor, x.price_usd, phoneHash(x.phone),
       x.photos.length, x.owner_kind, x.posted_at, x.floors ?? null, x.lat ?? null, x.lng ?? null, simhash(x.description || x.text)?.toString() ?? null]);
@@ -89,9 +92,12 @@ export async function queueCandidate(db: PoolClient, x: IngestInput, views: numb
 
 type Cand = FlatKey & {
   id: number; source: Site; message_id: number; payload: IngestInput; views: number | null; rooms: number; price_usd: number;
-  photos: number; owner_kind: string | null; posted_at: string | null; dup_cleared: boolean;
+  photos: number; owner_kind: string | null; posted_at: string | null; dup_dismissed: string[] | null;
 };
-type Kept = FlatKey & { id: number | null; listing_id: number | null };
+type Kept = FlatKey & { id: number | null; listing_id: number | null; capped?: boolean };
+/** Matches staff already dismissed with «Разные квартиры»: 'l<listing id>' or 'c<candidate id>'. */
+const matchKeys = (k: { id: number | null; listing_id: number | null }) =>
+  [k.id !== null ? 'c' + k.id : null, k.listing_id !== null ? 'l' + k.listing_id : null].filter((x): x is string => x !== null);
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const big = (v: unknown) => (v === null || v === undefined ? null : BigInt(v as string));
@@ -103,15 +109,17 @@ export const candKey = (r: Record<string, any>): FlatKey => ({
 /** A catalogue flat: its text is hashed here, its source is the catalogue (it may be from Telegram or any site). */
 const listingKey = (r: Record<string, any>): Kept => ({
   id: null, listing_id: Number(r.id), rooms: r.rooms, district_id: r.district_id, area: num(r.area), floor: r.floor, floors: r.floors,
-  price_usd: r.price_usd, phone_hash: r.phone_hash, lat: num(r.lat), lng: num(r.lng), text_hash: simhash(r.description), source: 'catalogue',
+  price_usd: r.price_usd, phone_hash: r.phone_hash, lat: num(r.lat), lng: num(r.lng), text_hash: simhash(r.description), source: null, sources: r.sources ?? [],
 });
 
 /** Catalogue flats that could be the same flat as c (loose SQL pre-filter; dupScore decides). */
 async function catalogueNear(db: Db, c: FlatKey): Promise<Kept[]> {
-  const rows = (await db.query(`SELECT id, rooms, district_id, area, floor, floors, price_usd, phone_hash, lat, lng, description FROM listings.listing
-      WHERE status = 'active' AND rooms = $1 AND (district_id = $2 OR $2::smallint IS NULL OR district_id IS NULL OR phone_hash = $5)
-        AND ($3::numeric IS NULL OR area IS NULL OR abs(area - $3) <= $4) AND ($6::smallint IS NULL OR floor IS NULL OR floor = $6)
-      ORDER BY (phone_hash = $5) DESC NULLS LAST, last_seen_at DESC LIMIT 40`,
+  const rows = (await db.query(`SELECT l.id, l.rooms, l.district_id, l.area, l.floor, l.floors, l.price_usd, l.phone_hash, l.lat, l.lng, l.description,
+        (SELECT array_agg(DISTINCT p.source) FROM listings.post p WHERE p.listing_id = l.id) AS sources
+      FROM listings.listing l
+      WHERE l.status = 'active' AND l.rooms = $1 AND (l.district_id = $2 OR $2::smallint IS NULL OR l.district_id IS NULL)
+        AND ($3::numeric IS NULL OR l.area IS NULL OR abs(l.area - $3) <= $4) AND ($6::smallint IS NULL OR l.floor IS NULL OR l.floor = $6)
+      ORDER BY (l.phone_hash = $5) DESC NULLS LAST, l.last_seen_at DESC LIMIT 40`,
     [c.rooms, c.district_id, c.area, DUP.maxAreaDiff, c.phone_hash, c.floor])).rows;
   return rows.map(listingKey);
 }
@@ -127,6 +135,8 @@ async function markDuplicate(db: Db, c: { id: number; source: string }, dupOf: K
 }
 
 export async function runSelection(db: PoolClient): Promise<{ published: number; duplicates: number; rejected: number; suspects: number; pending: number }> {
+  // one pass at a time (after a parser run, from the admin panel, after a staff decision): each pass reads what is taken
+  await db.query(`SELECT pg_advisory_xact_lock(hashtext('listings.selection'))`);
   const s = await getSettings(db);
   const pending = (await db.query(`SELECT * FROM listings.candidate WHERE status = 'pending' AND payload IS NOT NULL ORDER BY id FOR UPDATE SKIP LOCKED`)).rows
     .map(r => ({ ...r, ...candKey(r), id: Number(r.id), message_id: Number(r.message_id) })) as Cand[];
@@ -158,15 +168,17 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
   })).sort((a, b) => b.sc.score - a.sc.score || a.c.id - b.c.id);
 
   // flats already taken: published or rejected candidates (kept data) — the catalogue is checked per ad below
-  const kept: Kept[] = (await db.query(`SELECT id, listing_id, source, rooms, district_id, area, floor, floors, price_usd, phone_hash, lat, lng, text_hash
-      FROM listings.candidate WHERE status IN ('published', 'rejected') AND payload IS NOT NULL AND updated_at > now() - interval '60 days'`)).rows
-    .map(r => ({ ...candKey(r), id: Number(r.id), listing_id: num(r.listing_id) }));
-  const keep = (c: Cand, listing_id: number | null) => kept.push({ ...c, id: c.id, listing_id });
+  const kept: Kept[] = (await db.query(`SELECT id, listing_id, status, source, rooms, district_id, area, floor, floors, price_usd, phone_hash, lat, lng, text_hash
+      FROM listings.candidate WHERE status IN ('published', 'rejected', 'suspect') AND payload IS NOT NULL AND updated_at > now() - interval '60 days'`)).rows
+    .map(r => ({ ...candKey(r), id: Number(r.id), listing_id: r.status === 'published' ? num(r.listing_id) : null, capped: r.status !== 'published' }));
+  const keep = (c: Cand, listing_id: number | null, capped = false) => kept.push({ ...c, id: c.id, listing_id, capped });
 
   for (const { c, sc } of scored) {
-    if (!c.dup_cleared) {
-      // the catalogue first (a published copy of a taken candidate is there too), then what this and earlier passes took
-      const m = bestMatch(c, [...await catalogueNear(db, c), ...kept]);
+    {
+      // the catalogue first (a published copy of a taken candidate is there too), then what this and earlier passes took;
+      // matches staff dismissed with «Разные квартиры» are left out
+      const dismissed = new Set<string>(c.dup_dismissed ?? []);
+      const m = bestMatch(c, [...await catalogueNear(db, c), ...kept.filter(k => k.id !== c.id)].filter(k => !matchKeys(k).some(x => dismissed.has(x))));
       if (m && m.score >= DUP.duplicate) {
         await markDuplicate(db, c, m.match, sc.score, m.score, m.reasons);
         out.duplicates++;
@@ -176,6 +188,7 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
         await db.query(`UPDATE listings.candidate SET status = 'suspect', score = $2, delta_pct = $3, market_usd = $4, reason = 'похоже на другое объявление',
             dup_of = $5, listing_id = $6, dup_score = $7, dup_reasons = $8, decided_at = now(), updated_at = now() WHERE id = $1`,
           [c.id, sc.score, sc.delta, sc.market, m.match.id, m.match.listing_id, Math.round(m.score * 100), m.reasons]);
+        keep(c, null, true);
         out.suspects++;
         continue;
       }
@@ -183,7 +196,7 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
     if (sc.reason) {
       await db.query(`UPDATE listings.candidate SET status = 'rejected', score = $2, delta_pct = $3, market_usd = $4, reason = $5, decided_at = now(), updated_at = now() WHERE id = $1`,
         [c.id, sc.score, sc.delta, sc.market, sc.reason]);
-      keep(c, null);
+      keep(c, null, true);
       out.rejected++;
       continue;
     }
@@ -193,7 +206,8 @@ export async function runSelection(db: PoolClient): Promise<{ published: number;
     keep(c, res.listing_id);
     out.published++;
   }
-  await db.query(`DELETE FROM listings.candidate WHERE (status = 'rejected' AND updated_at < now() - interval '14 days') OR (status = 'duplicate' AND updated_at < now() - interval '60 days')`);
+  await db.query(`DELETE FROM listings.candidate WHERE (status = 'rejected' AND updated_at < now() - interval '14 days') OR (status = 'duplicate' AND updated_at < now() - interval '60 days')
+    OR (status = 'suspect' AND updated_at < now() - interval '30 days')`);
   return out;
 }
 
@@ -264,7 +278,7 @@ export function registerSelection(r: Router, pool: Pool) {
 
   /** Staff override: publish a rejected ad anyway. */
   r.post('/v1/admin/selection/candidates/:id/publish', async c => {
-    staff(c.who, ['MODERATOR']);
+    staff(c.who, DECIDE);
     const id = idParam(c.params.id);
     return tx(pool, async db => {
       const row = (await db.query(`SELECT payload, status FROM listings.candidate WHERE id = $1 FOR UPDATE`, [id])).rows[0];
@@ -298,12 +312,12 @@ export function registerSelection(r: Router, pool: Pool) {
       match: x.dup_of !== null ? { kind: 'candidate', ...cands.find(m => m.id === x.dup_of) }
         : { kind: 'listing', ...lists.find(m => m.listing_id === x.listing_id) },
     }));
-    return ok({ ...pg, items });
+    return ok({ ...pg, items, thresholds: { duplicate: Math.round(DUP.duplicate * 100), suspect: Math.round(DUP.suspect * 100), max_area_diff: DUP.maxAreaDiff, max_km: DUP.maxKm } });
   });
 
   /** Staff decide on a suspect: the same flat (dropped as a duplicate) or a different one (goes on through selection). */
   r.post('/v1/admin/selection/candidates/:id/resolve', async c => {
-    staff(c.who, ['MODERATOR']);
+    staff(c.who, DECIDE);
     const id = idParam(c.params.id);
     const b = await c.json();
     only(b, ['same']);
@@ -318,7 +332,16 @@ export function registerSelection(r: Router, pool: Pool) {
         await markDuplicate(db, { id, source: row.source }, target, null, (row.dup_score ?? 0) / 100, [...(row.dup_reasons ?? []), 'подтверждено вручную']);
         res = { id, status: 'duplicate' };
       } else {
-        await db.query(`UPDATE listings.candidate SET status = 'pending', dup_cleared = true, dup_of = NULL, listing_id = NULL, reason = NULL, updated_at = now() WHERE id = $1`, [id]);
+        // the match may be a candidate and its catalogue card at once: both are dismissed
+        const keys = matchKeys({ id: num(row.dup_of), listing_id: num(row.listing_id) });
+        if (row.dup_of !== null) {
+          const l = (await db.query(`SELECT listing_id FROM listings.candidate WHERE id = $1`, [row.dup_of])).rows[0];
+          if (l?.listing_id) keys.push('l' + l.listing_id);
+        } else if (row.listing_id !== null) {
+          for (const x of (await db.query(`SELECT id FROM listings.candidate WHERE listing_id = $1 AND status = 'published'`, [row.listing_id])).rows) keys.push('c' + x.id);
+        }
+        await db.query(`UPDATE listings.candidate SET status = 'pending', dup_dismissed = dup_dismissed || $2::text[], dup_of = NULL, listing_id = NULL,
+            reason = NULL, updated_at = now() WHERE id = $1`, [id, keys]);
         const sel = await runSelection(db);
         const now = (await db.query(`SELECT status, listing_id FROM listings.candidate WHERE id = $1`, [id])).rows[0];
         res = { id, status: now?.status ?? 'pending', listing_id: num(now?.listing_id), selection: sel };

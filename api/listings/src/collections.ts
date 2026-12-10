@@ -69,6 +69,7 @@ function checkBanner(v: ReturnType<typeof bannerValues>) {
   if (v.action === 'url' && v.target && !/^https:\/\//.test(v.target)) throw new Fail('VALIDATION_ERROR', { field: 'target', reason: 'https' });
   if (v.action === 'path' && v.target && !/^[a-z0-9/_-]+$/.test(v.target)) throw new Fail('VALIDATION_ERROR', { field: 'target' });
   for (const f of ['starts_at', 'ends_at'] as const) if (v[f] && Number.isNaN(Date.parse(v[f]!))) throw new Fail('VALIDATION_ERROR', { field: f });
+  if (v.starts_at && v.ends_at && Date.parse(v.ends_at) < Date.parse(v.starts_at)) throw new Fail('VALIDATION_ERROR', { field: 'ends_at', reason: 'before_start' });
   if (Boolean(v.experiment) !== Boolean(v.variant) && (v.experiment !== undefined || v.variant !== undefined)) throw new Fail('VALIDATION_ERROR', { field: 'variant', reason: 'experiment_and_variant_together' });
 }
 

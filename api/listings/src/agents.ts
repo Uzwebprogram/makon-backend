@@ -38,17 +38,27 @@ export async function assignAgents(db: Pool | PoolClient, ids?: number[]): Promi
   return listingIds.length;
 }
 
+/** One realtor per phone: a second card with the same number would split the listings between two names. */
+async function phoneFree(db: { query: (q: string, v: unknown[]) => Promise<{ rowCount: number | null }> }, phone: string, id: number | null) {
+  const r = await db.query(`SELECT 1 FROM listings.agent WHERE phone = $1 AND ($2::bigint IS NULL OR id <> $2)`, [phone, id]);
+  if (r.rowCount) throw new Fail('CONFLICT', { field: 'phone', reason: 'taken' });
+}
+
 function fields(b: Record<string, unknown>, partial: boolean) {
   only(b, ['name', 'phone', 'telegram', 'photo', 'note', 'active']);
   const out: Record<string, unknown> = {};
   if (!partial || 'name' in b) out.name = reqStr(b, 'name', { max: 120 });
   if (!partial || 'phone' in b) {
-    const digits = reqStr(b, 'phone', { max: 30 }).replace(/\D/g, '');
-    if (digits.length < 9 || digits.length > 15) throw new Fail('VALIDATION_ERROR', { field: 'phone' });
-    out.phone = digits.length === 9 ? '+998' + digits : '+' + digits;
+    // clients call this number: an Uzbek mobile, +998 and 9 digits
+    const digits = reqStr(b, 'phone', { max: 30 }).replace(/\D/g, '').replace(/^998(?=\d{9}$)/, '');
+    if (!/^\d{9}$/.test(digits)) throw new Fail('VALIDATION_ERROR', { field: 'phone', reason: 'uz_mobile' });
+    out.phone = '+998' + digits;
   }
   if ('telegram' in b) out.telegram = (str(b, 'telegram', { max: 64, optional: true }) ?? '').replace(/^@/, '').trim() || null;
-  if ('photo' in b) out.photo = str(b, 'photo', { max: 500, optional: true }) || null;
+  if ('photo' in b) {
+    out.photo = str(b, 'photo', { max: 500, optional: true }) || null;
+    if (out.photo && !/^https:\/\/\S+$/.test(String(out.photo))) throw new Fail('VALIDATION_ERROR', { field: 'photo', reason: 'https' });
+  }
   if ('note' in b) out.note = str(b, 'note', { max: 500, optional: true }) || null;
   if ('active' in b) out.active = bool(b, 'active');
   return out;
@@ -72,6 +82,7 @@ export function registerAgents(r: Router, pool: Pool) {
     const f = fields(await c.json(), false);
     const keys = Object.keys(f);
     return tx(pool, async db => {
+      await phoneFree(db, f.phone as string, null);
       const row = (await db.query(`INSERT INTO listings.agent (${keys.join(', ')}) VALUES (${keys.map((_, i) => '$' + (i + 1)).join(', ')}) RETURNING *`, keys.map(k => f[k]))).rows[0];
       const assigned = await assignAgents(db);
       await audit(db, S, c, 'agent.create', 'agent', row.id, { ...f, assigned });
@@ -86,6 +97,7 @@ export function registerAgents(r: Router, pool: Pool) {
     const keys = Object.keys(f);
     if (!keys.length) throw new Fail('VALIDATION_ERROR', { field: 'body', reason: 'empty' });
     return tx(pool, async db => {
+      if (f.phone) await phoneFree(db, f.phone as string, id);
       const row = (await db.query(`UPDATE listings.agent SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1 RETURNING *`,
         [id, ...keys.map(k => f[k])])).rows[0];
       if (!row) throw new Fail('NOT_FOUND');

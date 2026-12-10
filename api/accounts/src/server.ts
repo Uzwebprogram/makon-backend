@@ -157,9 +157,10 @@ r.post('/v1/me/realtor-application', async c => {
 
 // ---- admin: clients -------------------------------------------------------------------------
 r.get('/v1/admin/clients', async c => {
-  staff(c.who, SUPPORT);
+  // FINANCE searches accounts to record a subscription or a payment
+  staff(c.who, [...SUPPORT, 'FINANCE']);
   const { limit, offset } = paging(c.query);
-  const q = qStr(c.query, 'q');
+  const q = qStr(c.query, 'q')?.replace(/^@/, '') || undefined; // "@username" as typed in the search box
   const status = qOne(c.query, 'status', ['active', 'blocked'] as const);
   const kind = qOne(c.query, 'kind', ['client', 'owner', 'realtor'] as const);
   const rows = (await pool.query(

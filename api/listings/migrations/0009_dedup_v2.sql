@@ -20,8 +20,8 @@ ALTER TABLE listings.candidate
   ADD COLUMN text_hash bigint,
   ADD COLUMN dup_score smallint,
   ADD COLUMN dup_reasons text[] NOT NULL DEFAULT '{}',
-  -- staff said "Разные квартиры": the next passes do not look for duplicates of this ad again
-  ADD COLUMN dup_cleared boolean NOT NULL DEFAULT false;
+  -- staff said "Разные квартиры": that match ('l<listing id>' / 'c<candidate id>') is not offered again
+  ADD COLUMN dup_dismissed text[] NOT NULL DEFAULT '{}';
 
 UPDATE listings.candidate SET floors = (payload->>'floors')::smallint, lat = (payload->>'lat')::double precision, lng = (payload->>'lng')::double precision
   WHERE payload IS NOT NULL;

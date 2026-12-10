@@ -57,7 +57,7 @@ def to_found(ad: dict, districts: list[dict], deal: str = "rent") -> Found:
         "district_id": district_id([addr.get("fullAddress"), name, desc], districts),
         "owner_kind": OWNER.get(((((ad.get("propertyUser") or {}).get("role")) or {}).get("key") or ""), "unknown"),
         "phone": norm_phone(ad.get("phone")) or payload["phone"],
-        "views": to_int(ad.get("viewCount")), "lat": geo.get("latitude"), "lng": geo.get("longitude"),
+        "views": to_int(ad.get("viewCount")), "lat": to_float(geo.get("latitude")), "lng": to_float(geo.get("longitude")),
     })
     return finish(f, payload, f"{name}\n{desc}")
 
