@@ -11,6 +11,7 @@ import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str,
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { applyPriceCheck, registerPriceCheck } from './pricecheck.ts';
 import { registerComplexes } from './complexes.ts';
+import { registerRecheck } from './recheck.ts';
 import { getSettings, queueCandidate, registerSelection } from './selection.ts';
 import { registerCollections } from './collections.ts';
 import { ingest, type IngestInput } from './ingest.ts';
@@ -545,6 +546,7 @@ r.get('/v1/admin/export/listings.csv', async c => {
 registerComplexes(r, pool);
 registerAgents(r, pool);
 registerPriceCheck(r, pool);
+registerRecheck(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
 // cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id

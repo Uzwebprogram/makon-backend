@@ -127,7 +127,11 @@ class Fetcher:
     def get_text(self, url: str, headers: dict | None = None) -> str:
         return self._get(url, {"Accept": "text/html,application/xml;q=0.9,*/*;q=0.8", **(headers or {})})
 
-    def _get(self, url: str, headers: dict) -> str:
+    def get_page(self, url: str) -> tuple[str, str]:
+        """(final URL after redirects, body): a removed ad often redirects to its category."""
+        return self._get(url, {"Accept": "text/html,application/xml;q=0.9,*/*;q=0.8"}, with_url=True)
+
+    def _get(self, url: str, headers: dict, with_url: bool = False):
         if not self.allowed(url):
             raise FetchError(url, "запрещено robots.txt")
         last_err = "нет ответа"
@@ -139,7 +143,8 @@ class Fetcher:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "ru,uz;q=0.8", **headers})
             try:
                 with self.open(req, timeout=TIMEOUT) as resp:
-                    return resp.read().decode("utf-8", "replace")
+                    body = resp.read().decode("utf-8", "replace")
+                    return ((resp.geturl() if hasattr(resp, "geturl") else url) or url, body) if with_url else body
             except urllib.error.HTTPError as err:
                 status = err.code
                 if err.code == 429 or err.code >= 500:
