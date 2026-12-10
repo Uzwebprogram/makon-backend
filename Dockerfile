@@ -4,7 +4,7 @@
 # Mount a volume at /data to keep the database and generated secrets between deploys.
 FROM node:24-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends postgresql openssl ca-certificates python3 \
+ && apt-get install -y --no-install-recommends postgresql openssl ca-certificates python3 python3-pip \
  && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production PATH="/usr/lib/postgresql/15/bin:${PATH}"
 WORKDIR /app
@@ -17,6 +17,8 @@ COPY api/radar ./radar
 COPY api/operations ./operations
 COPY api/telegram-bot ./telegram-bot
 COPY api/gateway ./gateway
+COPY ai/pipeline/requirements.txt ./py/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r ./py/requirements.txt
 COPY ai/pipeline/pipeline ./py/pipeline
 COPY infra/single/start.sh /usr/local/bin/makon-start
 RUN chmod +x /usr/local/bin/makon-start

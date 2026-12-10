@@ -167,7 +167,7 @@ services:
   pipeline:
     build: ./ai/pipeline
     restart: unless-stopped
-    environment: { INTERNAL_TOKEN: "${INTERNAL_TOKEN}", LISTINGS_URL: http://listings:3200, OPERATIONS_URL: http://operations:3400 }
+    environment: { INTERNAL_TOKEN: "${INTERNAL_TOKEN}", LISTINGS_URL: http://listings:3200, OPERATIONS_URL: http://operations:3400, ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}" }
   parsers:  # OLX.uz and joymee.uz site parsers (same image, other entry point)
     build: ./ai/pipeline
     restart: unless-stopped

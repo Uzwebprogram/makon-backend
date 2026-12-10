@@ -1,7 +1,7 @@
 """Rule-based extraction of a flat-rental listing from a Telegram post (uz latin/cyrillic, ru).
 
-The AI extractor (LLM with versioned prompts) will sit behind the same function signature; the rules
-stay as the cheap first pass and as the fallback when the AI budget or provider is unavailable.
+The rules are the cheap first pass. Posts they cannot parse fully go to the Claude extractor (ai_extract.py),
+and the rules stay the fallback whenever the AI is off, over its daily limit or unavailable.
 """
 from __future__ import annotations
 
@@ -101,6 +101,30 @@ def mask_phones(text: str) -> str:
     return LOCAL_PHONE.sub(lambda m: f"{m.group(1)} *** {m.group(3)} {m.group(4)}", text)
 
 
+def contacts(t: str, channel: str | None = None) -> tuple[str | None, str | None, str | None]:
+    """Phone, Telegram handle and landmark from a normalized post (shared by the rules and the AI extractor)."""
+    phone = None
+    m = PHONE.search(t)
+    if not m:
+        m = LOCAL_PHONE.search(t)
+    if m:
+        phone = "+998" + "".join(m.groups())
+    tg = None
+    own = (channel or "").lstrip("@").lower()
+    for h in TG_HANDLE.findall(t):
+        if h.lower() != own:
+            tg = "@" + h
+            break
+    lm = LANDMARK.search(t)
+    landmark = lm.group(1).strip() if lm else None
+    if landmark and POSTPOSITION.match(landmark):  # "Tolariq Metro Yonida": the name comes before the word
+        w = r"[A-Za-zА-Яа-яЎўҚқҒғҲҳ'-]"
+        before = re.search(rf"((?:[A-ZА-Я]{w}+\s+){{0,2}}{w}{{3,25}})\s+(?:metro|метро)", t, re.I)
+        landmark = f"{before.group(1)} metro" if before else None
+
+    return phone, tg, landmark
+
+
 def extract(text: str, districts: list[dict], channel: str | None = None, source_title: str | None = None) -> Extracted | Skipped:
     """`source_title` is the channel's name: a channel called "... makler" or "... РЕЛТОР" posts realtors' flats."""
     t = normalize(text)
@@ -182,24 +206,7 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
         c = COMMISSION.search(t)
         commission = int(c.group(1)) if c and int(c.group(1)) <= 100 else 50
 
-    phone = None
-    m = PHONE.search(t)
-    if not m:
-        m = LOCAL_PHONE.search(t)
-    if m:
-        phone = "+998" + "".join(m.groups())
-    tg = None
-    own = (channel or "").lstrip("@").lower()
-    for h in TG_HANDLE.findall(t):
-        if h.lower() != own:
-            tg = "@" + h
-            break
-    lm = LANDMARK.search(t)
-    landmark = lm.group(1).strip() if lm else None
-    if landmark and POSTPOSITION.match(landmark):  # "Tolariq Metro Yonida": the name comes before the word
-        w = r"[A-Za-zА-Яа-яЎўҚқҒғҲҳ'-]"
-        before = re.search(rf"((?:[A-ZА-Я]{w}+\s+){{0,2}}{w}{{3,25}})\s+(?:metro|метро)", t, re.I)
-        landmark = f"{before.group(1)} metro" if before else None
+    phone, tg, landmark = contacts(t, channel)
 
     return Extracted(
         rooms=rooms, price_usd=int(round(price / 5) * 5), area=area, floor=floor, floors=floors,

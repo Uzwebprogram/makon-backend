@@ -17,7 +17,7 @@ import os
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import clients
+from . import ai_extract, clients
 from .extract import Extracted, extract
 from .process import process_batch
 
@@ -71,8 +71,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": {"code": "VALIDATION_ERROR", "details": {"field": "posts"}}})
             return self._send(200, process_batch(posts, body.get("source_id")))
         if self.path in ("/internal/v1/extract", "/v1/admin/ai/extract"):  # the second one comes through the gateway (staff only)
-            x = extract(str(body.get("text", "")), clients.districts(), body.get("channel"))
-            return self._send(200, {"ok": isinstance(x, Extracted), "result": x.to_dict() if isinstance(x, Extracted) else {"skipped": x.reason}})
+            text, districts = str(body.get("text", "")), clients.districts()
+            x = ai_extract.improve(extract(text, districts, body.get("channel")), text, districts, body.get("channel"))
+            return self._send(200, {"ok": isinstance(x, Extracted), "result": x.to_dict() if isinstance(x, Extracted) else {"skipped": x.reason},
+                                    "ai": ai_extract.status()})
         return self._send(404, {"error": {"code": "NOT_FOUND"}})
 
 
@@ -80,6 +82,7 @@ def main() -> None:
     if len(clients.INTERNAL_TOKEN) < 32:
         raise SystemExit("INTERNAL_TOKEN must be at least 32 characters")
     logging.info("listening on %s", PORT)
+    ai_extract.log_status()
     # "::" accepts IPv6 and IPv4 (dual stack); private networks such as Railway's use IPv6.
     # Hosts without IPv6 fall back to IPv4 only.
     try:
