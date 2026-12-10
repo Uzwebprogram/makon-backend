@@ -38,6 +38,27 @@ class ExtractTest(unittest.TestCase):
         self.assertIsInstance(extract("Assalomu alaykum, kanalimizga obuna bo'ling!", D), Skipped)
         self.assertEqual(extract("Сдаётся 2-комн квартира в Юнусабаде, цена договорная", D).reason, "no_price")
 
+    def test_realtor_channel_card(self):
+        post = ("#Kvartira\nOLDIN YAXSHILAB O'QING\n\nKimlarga: Oilaga Yoki 5Ta Qizga\nManzil: Yunusobod-19, Turkiston Metrodan O'tganda\n"
+                "Xonalar Soni: 4Xona 2/5\nSharoitlar: Hamma Sharoiti Bor\nNarx: 800$ _ 600$ Ga Oberladi\n\nMAKLERSKI\n\n"
+                "TEL. 941112233 / 931112244\n\nTelegram @Some_agent1")
+        x = extract(post, D, "@tashkent_kvartira_arenda_makler", "Тошкент Квартира Аренда Маклер")
+        self.assertIsInstance(x, Extracted)
+        self.assertEqual((x.rooms, x.floor, x.floors, x.price_usd, x.district_id), (4, 2, 5, 600, 11))
+        self.assertEqual((x.owner_kind, x.phone, x.telegram), ("realtor", "+998941112233", "@Some_agent1"))
+        self.assertNotIn("1112233", x.description)
+
+    def test_realtor_shorthand(self):
+        x = extract("Сабзавод. Навастройка. 3/1/3 мебель техника. 550. Уе. Ойла. Кизла. 991112233 г/м", D,
+                    "@some_arenda", "ARZON ARENDA YUNUSOBOD РЕЛТОР")
+        self.assertIsInstance(x, Extracted)
+        self.assertEqual((x.rooms, x.floor, x.floors, x.price_usd, x.owner_kind), (3, 1, 3, 550, "realtor"))
+        self.assertEqual(x.phone, "+998991112233")
+
+    def test_landmark_before_metro(self):
+        x = extract("2 xonali ijaraga, Mirzo Ulugbek, Buyuk Ipak Yo'li Metro Yonida, 500$", D)
+        self.assertEqual(x.landmark, "Buyuk Ipak Yo'li metro")
+
     def test_mask(self):
         self.assertEqual(mask_phones("+998 90 123 45 67"), "+998 90 *** 45 67")
 
