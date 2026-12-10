@@ -19,7 +19,9 @@ export async function bump(db: Pool | PoolClient, listingId: number, what: 'view
     ON CONFLICT (listing_id, day) DO UPDATE SET ${what} = listings.listing_day.${what} + 1`, [listingId]);
 }
 
+/** Deleted listings stay as rows (history) but count nowhere. */
 const LIVE = `l.hidden_reason IS DISTINCT FROM 'deleted'`;
+const LIVE_X = `x.hidden_reason IS DISTINCT FROM 'deleted'`;
 
 /** Totals and a per-day series for the listings of the given authors. */
 async function stats(db: Pool, authors: string[], n: number) {
@@ -30,13 +32,13 @@ async function stats(db: Pool, authors: string[], n: number) {
       count(*) FILTER (WHERE l.status = 'archived' AND l.hidden_reason = 'rented')::int AS rented,
       count(*) FILTER (WHERE l.status = 'active' AND (l.confirmed_at IS NULL OR l.confirmed_at < now() - make_interval(days => $2)))::int AS needs_confirm,
       coalesce(sum(l.views), 0)::int AS views,
-      (SELECT count(*) FROM listings.favorite f JOIN listings.listing x ON x.id = f.listing_id WHERE x.author_id = ANY($1::uuid[]))::int AS favorites,
-      (SELECT count(*) FROM listings.contact_reveal r JOIN listings.listing x ON x.id = r.listing_id WHERE x.author_id = ANY($1::uuid[]))::int AS contacts
+      (SELECT count(*) FROM listings.favorite f JOIN listings.listing x ON x.id = f.listing_id WHERE x.author_id = ANY($1::uuid[]) AND ${LIVE_X})::int AS favorites,
+      (SELECT count(*) FROM listings.contact_reveal r JOIN listings.listing x ON x.id = r.listing_id WHERE x.author_id = ANY($1::uuid[]) AND ${LIVE_X})::int AS contacts
     FROM listings.listing l WHERE l.author_id = ANY($1::uuid[]) AND ${LIVE}`, [authors, FRESH_DAYS])).rows[0];
   const daily = (await db.query(`SELECT to_char(g.d, 'YYYY-MM-DD') AS day, coalesce(sum(x.views), 0)::int AS views,
       coalesce(sum(x.contacts), 0)::int AS contacts, coalesce(sum(x.favorites), 0)::int AS favorites
     FROM generate_series(current_date - ($2::int - 1), current_date, interval '1 day') AS g(d)
-    LEFT JOIN listings.listing_day x ON x.day = g.d::date AND x.listing_id IN (SELECT id FROM listings.listing WHERE author_id = ANY($1::uuid[]))
+    LEFT JOIN listings.listing_day x ON x.day = g.d::date AND x.listing_id IN (SELECT id FROM listings.listing x WHERE author_id = ANY($1::uuid[]) AND ${LIVE_X})
     GROUP BY g.d ORDER BY g.d`, [authors, n])).rows;
   const top = (await db.query(`SELECT l.id, l.rooms, l.price_usd, l.deal, l.photos[1] AS photo, l.views,
       (SELECT coalesce(sum(contacts), 0) FROM listings.listing_day x WHERE x.listing_id = l.id AND x.day > current_date - $2::int)::int AS contacts_period,
@@ -92,7 +94,7 @@ export function registerCabinet(r: Router, pool: Pool, o: { card: Card; accounts
         count(*) FILTER (WHERE l.moderation = 'pending' AND l.status <> 'archived')::int AS pending,
         count(*) FILTER (WHERE l.status = 'archived' AND l.hidden_reason = 'rented')::int AS rented,
         coalesce(sum(l.views), 0)::int AS views,
-        (SELECT count(*) FROM listings.contact_reveal r JOIN listings.listing x ON x.id = r.listing_id WHERE x.author_id = l.author_id)::int AS contacts
+        (SELECT count(*) FROM listings.contact_reveal r JOIN listings.listing x ON x.id = r.listing_id WHERE x.author_id = l.author_id AND ${LIVE_X})::int AS contacts
       FROM listings.listing l WHERE l.author_id = ANY($1::uuid[]) AND ${LIVE} GROUP BY l.author_id`, [ids])).rows;
     const by = new Map(per.map(x => [x.author_id, x]));
     return ok({

@@ -196,7 +196,7 @@ export function registerComplexes(r: Router, pool: Pool) {
   r.get('/v1/admin/export/complexes.csv', async c => {
     staff(c.who, ['MODERATOR', 'ANALYST']);
     const rows = (await pool.query(`${LIST_SQL} ORDER BY c.name`)).rows.map(x => ({ ...x, aliases: (x.aliases ?? []).join(' | ') }));
-    return csv('makon-complexes.csv', [['name', 'name'], ['developer', 'developer'], ['district', 'district'], ['address', 'address'], ['stage', 'stage'], ['completion', 'completion'],
+    return csv('makon-complexes.csv', [['name', 'name'], ['developer', 'developer'], ['district', 'district'], ['address', 'address'], ['stage', 'stage', { done: 'сдан', building: 'строится', pit: 'котлован', project: 'проект' }], ['completion', 'completion'],
       ['floors', 'floors'], ['flats_total', 'flats_total'], ['price_m2_usd', 'price_m2_usd'], ['aliases', 'aliases'], ['website', 'website'],
       ['active_listings', 'active_listings'], ['median_rent', 'median_rent'], ['rent_per_m2', 'rent_per_m2']], rows);
   });

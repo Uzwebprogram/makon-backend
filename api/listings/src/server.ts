@@ -5,7 +5,7 @@ import { Fail, type Lang } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, noContent, ok, onShutdown, page, paging, Router, serve, staff, tx, type Ctx } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
-import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool } from '../../lib/valid.ts';
+import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool, uuidParam } from '../../lib/valid.ts';
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
 import { registerComplexes } from './complexes.ts';
 import { getSettings, queueCandidate, registerSelection } from './selection.ts';
@@ -397,7 +397,7 @@ r.post('/v1/admin/duplicates/:id/resolve', async c => {
 });
 
 r.get('/v1/admin/districts', async c => {
-  staff(c.who, ['ANALYST', 'MODERATOR']);
+  staff(c.who); // reference data: every staff role reads it (filters, collections); only ANALYST changes it
   const rows = (await pool.query(`SELECT d.*, (SELECT count(*) FROM listings.listing l WHERE l.district_id = d.id AND l.status = 'active')::int AS active_listings,
     (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY price_usd)) FROM listings.listing l WHERE l.district_id = d.id AND l.status = 'active' AND l.rooms = 2) AS median_2k
     FROM listings.district d ORDER BY d.id`)).rows;
@@ -499,8 +499,8 @@ r.get('/v1/admin/export/listings.csv', async c => {
       l.first_seen_at, l.last_seen_at
     FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
     WHERE l.first_seen_at > now() - make_interval(days => $1) ORDER BY l.id DESC LIMIT 50000`, [n])).rows;
-  return csv(`makon-listings-${n}d.csv`, [['id', 'ID'], ['status', 'Статус'], ['rooms', 'Комнат'], ['area', 'Площадь'], ['floor', 'Этаж'], ['floors', 'Этажность'],
-    ['price_usd', 'Цена $'], ['district', 'Район'], ['landmark', 'Ориентир'], ['owner_kind', 'Кто сдаёт'], ['commission_pct', 'Комиссия %'],
+  return csv(`makon-listings-${n}d.csv`, [['id', 'ID'], ['status', 'Статус', { active: 'Активно', hidden: 'Скрыто', archived: 'В архиве', pending: 'На проверке', rented: 'Сдано', draft: 'Черновик' }], ['rooms', 'Комнат', { 0: 'Студия' }], ['area', 'Площадь'], ['floor', 'Этаж'], ['floors', 'Этажность'],
+    ['price_usd', 'Цена $'], ['district', 'Район'], ['landmark', 'Ориентир'], ['owner_kind', 'Кто сдаёт', { owner: 'Хозяин', verified: 'Хозяин (проверен)', realtor: 'Риелтор', unknown: 'Не ясно' }], ['commission_pct', 'Комиссия %'],
     ['market_price_usd', 'Рынок $'], ['market_delta_pct', 'От рынка %'], ['suspicious', 'Подозрительное'], ['views', 'Просмотры'], ['posts', 'Постов'],
     ['channels', 'Каналы'], ['contacts', 'Открытий контакта'], ['favorites', 'В избранном'], ['first_seen_at', 'Появилось'], ['last_seen_at', 'Последний пост']], rows);
 });
@@ -509,8 +509,9 @@ registerComplexes(r, pool);
 registerAgents(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
-registerMine(r, pool, { card, accountsUrl, internalToken });
+// cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id
 registerCabinet(r, pool, { card, accountsUrl, internalToken });
+registerMine(r, pool, { card, accountsUrl, internalToken });
 
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
@@ -556,7 +557,10 @@ r.get('/internal/v1/districts', async () => ok({ items: await districts() }));
 r.post('/internal/v1/listings/lookup', async c => {
   const b = await c.json();
   const ids = intList(b, 'ids', { min: 1, maxItems: 200 })!;
-  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE l.id = ANY($1::bigint[])`, [ids])).rows;
+  // author_id: only that account's own listings (not deleted) come back, e.g. for a radar offer
+  const author = b.author_id === undefined ? null : uuidParam(reqStr(b, 'author_id', { max: 40 }), 'author_id');
+  const rows = (await pool.query(`SELECT ${CARD_COLS} FROM listings.listing l WHERE l.id = ANY($1::bigint[])
+    AND ($2::uuid IS NULL OR (l.author_id = $2 AND l.hidden_reason IS DISTINCT FROM 'deleted'))`, [ids, author])).rows;
   return ok({ items: await Promise.all(rows.map(x => card(x, c.lang, new Set()))) });
 });
 

@@ -6,7 +6,8 @@ import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from 
  */
 export const CLIENT_ISSUER = 'makon-accounts';
 export const CLIENT_AUDIENCE = 'makon-client-api';
-export type ClientClaims = { sub: string; kind: string; iss: string; aud: string; iat: number; exp: number; tg: number };
+/** sid: the cabinet (web) session the token belongs to; mini-app tokens have none. The gateway checks it is still alive. */
+export type ClientClaims = { sub: string; kind: string; iss: string; aud: string; iat: number; exp: number; tg: number; sid?: string };
 
 export function loadKey(pemOrB64: string, kind: 'private' | 'public'): KeyObject {
   const pem = pemOrB64.includes('BEGIN') ? pemOrB64 : Buffer.from(pemOrB64, 'base64').toString('utf8');
@@ -37,5 +38,6 @@ export function verifyClientToken(key: KeyObject, token: string, now = Math.floo
   if (claims.iss !== CLIENT_ISSUER || claims.aud !== CLIENT_AUDIENCE) throw new InvalidToken('issuer');
   if (typeof claims.exp !== 'number' || claims.exp < now) throw new InvalidToken('expired');
   if (typeof claims.sub !== 'string') throw new InvalidToken('subject');
+  if (claims.sid !== undefined && typeof claims.sid !== 'string') throw new InvalidToken('session');
   return claims;
 }

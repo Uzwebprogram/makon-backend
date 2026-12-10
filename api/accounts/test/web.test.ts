@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { test } from 'node:test';
 import { InvalidIdToken, TelegramKeys, TELEGRAM_ISSUER, verifyIdToken } from '../src/oidc.ts';
-import { cabinetAllowed, codeHash, device, exchangeCode, maskPhone, newCode } from '../src/web.ts';
+import { cabinetAllowed, codeHash, codePepper, device, exchangeCode, maskPhone, matchChoices, newCode, newMatch } from '../src/web.ts';
 import { createServer } from 'node:http';
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -53,7 +53,9 @@ test('login codes are 6 digits and stored keyed by login id', () => {
 test('device names and masked phones for the bot message and sessions list', () => {
   assert.equal(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'), 'Chrome · macOS');
   assert.equal(device('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1'), 'Safari · iOS');
-  assert.equal(device(''), 'Браузер');
+  assert.equal(device(''), 'Browser');
+  assert.equal(device('Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 YaBrowser/24.1 Safari/537.36'), 'Yandex Browser · Windows');
+  assert.doesNotMatch(device('curl/8') + device(null), /[а-яё]/i, 'no Russian in device names (they go into every language)');
   assert.equal(maskPhone('+998901234567'), '+998 90 *** 45 67');
 });
 
@@ -86,4 +88,33 @@ test('OIDC code exchange sends client_secret_basic and PKCE, returns the id_toke
     assert.equal(form.get('code_verifier'), 'v'.repeat(43));
     await assert.rejects(exchangeCode(url, { clientId: '77', clientSecret: 's3' }, 'bad', 'v'.repeat(43), 'https://cab.example/auth/telegram'), /TELEGRAM_INIT_DATA_INVALID/);
   } finally { srv.close(); }
+});
+
+test('number matching: the right number and two different decoys, all two-digit, in random order', () => {
+  for (let i = 0; i < 200; i++) {
+    const m = newMatch();
+    assert.ok(m >= 10 && m <= 99);
+    const c = matchChoices(m);
+    assert.equal(c.length, 3);
+    assert.equal(new Set(c).size, 3);
+    assert.ok(c.includes(m));
+    assert.ok(c.every(n => Number.isInteger(n) && n >= 10 && n <= 99));
+  }
+  // a generator that keeps proposing the right number still ends with distinct decoys
+  let k = 0;
+  const seq = [42, 42, 42, 17, 42, 63, 0, 0];
+  const c = matchChoices(42, (min, max) => Math.min(max - 1, Math.max(min, seq[k++ % seq.length])));
+  assert.deepEqual([...c].sort(), [17, 42, 63]);
+  // the right number is not always first
+  const firsts = new Set(Array.from({ length: 100 }, () => matchChoices(50)[0]));
+  assert.ok(firsts.size > 1);
+});
+
+test('code pepper: WEB_CODE_PEPPER wins; otherwise derived from the internal token, never the token itself', () => {
+  assert.equal(codePepper('internal-token', 'explicit'), 'explicit');
+  const d = codePepper('internal-token');
+  assert.notEqual(d, 'internal-token');
+  assert.match(d, /^[0-9a-f]{64}$/);
+  assert.equal(codePepper('internal-token', ''), d, 'an empty env value means unset');
+  assert.notEqual(codePepper('other-token'), d);
 });

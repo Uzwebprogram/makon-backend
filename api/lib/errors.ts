@@ -9,6 +9,7 @@ export const ERRORS = {
   VALIDATION_ERROR: e(400, false, "So'rov ma'lumotlari noto'g'ri", 'Неверные данные запроса', 'Invalid request data'),
   AUTH_REQUIRED: e(401, false, 'Avval tizimga kiring', 'Нужно войти', 'Sign in first'),
   AUTH_INVALID_TOKEN: e(401, false, 'Sessiya tugagan, qaytadan kiring', 'Сессия истекла, войдите снова', 'Session expired, sign in again'),
+  SESSION_REVOKED: e(401, false, 'Seans boshqa qurilmada yakunlangan', 'Сеанс завершён на другом устройстве', 'The session was ended on another device'),
   TELEGRAM_INIT_DATA_INVALID: e(401, false, "Telegram ma'lumotlari tasdiqlanmadi", 'Данные Telegram не прошли проверку', 'Telegram data could not be verified'),
   ACCOUNT_BLOCKED: e(403, false, 'Hisobingiz bloklangan', 'Ваш аккаунт заблокирован', 'Your account is blocked'),
   FORBIDDEN: e(403, false, "Bu amal uchun huquq yo'q", 'Нет прав на это действие', 'You are not allowed to do this'),

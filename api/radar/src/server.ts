@@ -238,9 +238,10 @@ r.post('/v1/requests/:id/offers', async c => {
   }
   let snapshot: unknown = null;
   if (listingId) {
-    const res = await callService<{ items: unknown[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, body: { ids: [listingId] } });
+    // only one's own listing can be offered: listings returns it only when the sender is its author
+    const res = await callService<{ items: unknown[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, requestId: c.requestId, body: { ids: [listingId], author_id: who } });
     snapshot = res.items[0] ?? null;
-    if (!snapshot) throw new Fail('VALIDATION_ERROR', { field: 'listing_id' });
+    if (!snapshot) throw new Fail('FORBIDDEN', { field: 'listing_id', reason: 'not_own_listing' });
   }
   return tx(pool, async db => {
     const req = (await db.query(`SELECT id, account_id, owners_only, status FROM radar.request WHERE id = $1 FOR UPDATE`, [id])).rows[0];
@@ -263,13 +264,9 @@ r.get('/v1/me/sent-offers', async c => {
     FROM radar.offer o JOIN radar.request r ON r.id = o.request_id
     WHERE o.from_account_id = $1 AND ($2::text IS NULL OR o.status = $2) ORDER BY o.created_at DESC LIMIT 200`, [who, status ?? null])).rows;
   // The client's contact is shown only after they answered «Интересно» (TZ: contacts open on both sides).
-  const contacts = new Map<string, { telegram: string | null; phone: string | null; name: string | null }>();
-  for (const id of new Set(rows.filter(x => x.status === 'open').map(x => x.client_id as string))) {
-    try {
-      const a = await callService<{ username: string | null; phone: string | null; first_name: string }>(accountsUrl, `/internal/v1/accounts/${id}`, { token: internalToken, requestId: c.requestId });
-      contacts.set(id, { telegram: a.username ? '@' + a.username : null, phone: a.phone, name: a.first_name || null });
-    } catch { /* shown without contact */ }
-  }
+  // one batch lookup for every client with an open offer (shown without contact if accounts does not answer)
+  const people = await lookupAccounts(rows.filter(x => x.status === 'open').map(x => x.client_id as string));
+  const contacts = new Map([...people].map(([id, a]) => [id, { telegram: a.username ? '@' + a.username : null, phone: a.contact_phone ?? null, name: a.first_name || null }]));
   const counts = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.offer WHERE from_account_id = $1 GROUP BY 1`, [who])).rows.map(x => [x.status, x.n]));
   return ok({
     counts,

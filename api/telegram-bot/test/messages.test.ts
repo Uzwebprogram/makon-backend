@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cardText, digestText, type Card } from '../src/messages.ts';
+import { cardText, digestText, fill, sameOrigin, type Card } from '../src/messages.ts';
 
 const card = (x: Partial<Card> = {}): Card => ({
   id: 7, rooms: 2, area: 54, floor: 5, floors: 9, price_usd: 550, district: { name: 'Юнусабад' }, landmark: 'Мегапланет',
@@ -31,4 +31,27 @@ test('card text: key facts, realtor fee, no source anywhere', () => {
   assert.match(cardText(card({ owner_kind: 'realtor', commission_pct: 50 }), 'ru'), /Риелтор, комиссия 50%/);
   assert.doesNotMatch(cardText(card({ owner_kind: 'unknown' }), 'ru'), /хозяина|Риелтор/);
   assert.doesNotMatch(t, /olx|joymee|t\.me|http/i);
+});
+
+test('broadcast links: only our own cabinet origin is accepted, not a look-alike prefix', () => {
+  const cab = 'https://cabinet.makon.uz';
+  assert.equal(sameOrigin('https://cabinet.makon.uz/', cab), true);
+  assert.equal(sameOrigin('https://cabinet.makon.uz/listings?x=1', cab), true);
+  assert.equal(sameOrigin('https://cabinet.makon.uz.evil.com/', cab), false);
+  assert.equal(sameOrigin('https://cabinet.makon.uz@evil.com/', cab), false);
+  assert.equal(sameOrigin('http://cabinet.makon.uz/', cab), false);
+  assert.equal(sameOrigin('https://cabinet.makon.uz:8443/', cab), false);
+  assert.equal(sameOrigin('javascript:alert(1)', cab), false);
+  assert.equal(sameOrigin('not a url', cab), false);
+  assert.equal(sameOrigin(undefined, cab), false);
+  assert.equal(sameOrigin('https://cabinet.makon.uz/', ''), false);
+});
+
+test('agency notices are filled in the recipient language', () => {
+  assert.equal(fill('agencyInvite', 'ru', { agency: 'Makon Realty' }), 'Агентство «Makon Realty» приглашает вас в команду Makon. Принять приглашение можно в кабинете.');
+  assert.match(fill('agencyInvite', 'uz', { agency: 'X' }), /«X» agentligi/);
+  assert.match(fill('agencyInvite', 'en', { agency: 'X' }), /The agency «X» invites you/);
+  assert.match(fill('agencyJoined', 'ru', { name: 'Дилноза Юсупова' }), /^Дилноза Юсупова принял\(а\)/);
+  assert.match(fill('agencyJoined', 'en', { name: ' ' }), /^An agent accepted/);
+  assert.doesNotMatch(fill('agencyInvite', 'ru', {}), /\{/);
 });

@@ -8,6 +8,7 @@ import { InvalidToken as InvalidClientToken, loadKey, verifyClientToken } from '
 import { InvalidToken, Jwks, verifyStaffToken } from './jwks.ts';
 import { acceptUpload, MAX_UPLOAD, pruneImageCache, serveImage } from './img.ts';
 import { findRoute, type Auth, type Route, type Upstream } from './routes.ts';
+import { SessionCheck } from './sessions.ts';
 
 /**
  * The only public entry point. Verifies the caller (Makon client token for the mini-app, Keycloak
@@ -36,8 +37,16 @@ const config = {
   // A feed page shows dozens of photos, so images get their own, larger per-IP budget.
   imgPerIp: integer('RATE_LIMIT_IMG_PER_MINUTE', 1500, 1, 1_000_000),
   uploadsPerSubject: integer('RATE_LIMIT_UPLOADS_PER_MINUTE', 20, 1, 1000),
+  // how long "this cabinet session is alive / revoked" is remembered
+  sessionCacheMs: integer('WEB_SESSION_CHECK_CACHE_SECONDS', 15, 0, 300) * 1000,
 };
 const jwks = new Jwks(config.keycloak.certs);
+const sessions = new SessionCheck(async sid => {
+  const r = await fetch(`${config.upstreams.accounts}/internal/v1/web-sessions/${sid}`, { headers: { 'x-internal-token': config.internalToken }, signal: AbortSignal.timeout(3000) });
+  if (r.status === 404 || r.status === 400) return false;
+  if (!r.ok) throw new Error('accounts ' + r.status);
+  return Boolean(((await r.json()) as { alive?: boolean }).alive);
+}, config.sessionCacheMs);
 const STAFF_ROLES = new Set(['ADMIN', 'MODERATOR', 'ANALYST', 'MARKETER', 'SUPPORT', 'FINANCE']);
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 // Request headers passed through; cookies and any identity headers from outside are dropped.
@@ -95,8 +104,20 @@ async function authenticate(req: IncomingMessage, auth: Auth): Promise<Record<st
   }
   try {
     const claims = verifyClientToken(config.clientKey, token);
+    if (claims.sid) {
+      let alive: boolean;
+      try { alive = await sessions.alive(claims.sid, claims.sub); } catch (err) {
+        log('warn', 'session check failed', { error: String(err) });
+        throw new Fail('SERVICE_UNAVAILABLE', { upstream: 'accounts' });
+      }
+      if (!alive) {
+        if (auth === 'optional') return {};
+        throw new Fail('SESSION_REVOKED');
+      }
+    }
     await limit('sub:' + claims.sub, config.perSubject);
-    return { 'x-account-id': claims.sub, 'x-account-kind': claims.kind };
+    // x-session-id tells services the caller is a cabinet session (handoff is for mini-app tokens only)
+    return { 'x-account-id': claims.sub, 'x-account-kind': claims.kind, ...(claims.sid ? { 'x-session-id': claims.sid } : {}) };
   } catch (err) {
     if (err instanceof Fail) throw err;
     if (err instanceof InvalidClientToken) {
@@ -182,7 +203,7 @@ function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
 function fail(res: ServerResponse, requestId: string, lang: Lang, f: Fail): void {
   const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Request-Id': requestId, 'Content-Language': lang };
   if (f.retryAfter !== undefined) headers['Retry-After'] = String(f.retryAfter);
-  if (f.code === 'AUTH_REQUIRED' || f.code === 'AUTH_INVALID_TOKEN') headers['WWW-Authenticate'] = 'Bearer';
+  if (f.code === 'AUTH_REQUIRED' || f.code === 'AUTH_INVALID_TOKEN' || f.code === 'SESSION_REVOKED') headers['WWW-Authenticate'] = 'Bearer';
   res.writeHead(ERRORS[f.code].status, headers).end(JSON.stringify(errorBody(f.code, lang, requestId, f.details)));
 }
 
@@ -231,6 +252,8 @@ const server = http.createServer(async (req, res) => {
     const identity = await authenticate(req, route.auth);
     if (!config.upstreams[route.upstream]) throw new Fail('SERVICE_UNAVAILABLE');
     await proxy(req, res, route, identity, requestId, lang);
+    // sessions revoked through us take effect at once here (other gateway instances: within the cache time)
+    if (identity['x-account-id'] && req.method !== 'GET' && /^\/v1\/me\/sessions(\/|$)/.test(path) && res.statusCode < 300) sessions.forgetAccount(identity['x-account-id']);
   } catch (err) {
     if (!(err instanceof Fail)) log('error', 'gateway error', { request_id: requestId, error: String(err) });
     if (!res.headersSent) fail(res, requestId, lang, err instanceof Fail ? err : new Fail('SERVICE_UNAVAILABLE'));

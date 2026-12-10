@@ -12,14 +12,17 @@ import { normalizePhone, verifyInitData } from './telegram.ts';
 
 /**
  * Кабинет риелтора/агентства (web, own domain). No passwords; a sign-in is proven in Telegram:
- *  - phone: the number registered in the mini-app gets a 6-digit code from our bot, with «Это я» / «Это не я»
- *    buttons. The browser either types the code or waits (polls) until the button is pressed;
+ *  - phone: the number registered in the mini-app gets a 6-digit code from our bot. The browser either types
+ *    the code or waits (polls) while the person confirms in the bot by number matching: the browser shows a
+ *    2-digit number, the bot offers three numbers and «Это не я»; only the number on the screen signs in, so a
+ *    phished «Это я» tap for someone else's browser does not work;
  *  - telegram: Telegram Login (OIDC id_token) when it is set up in @BotFather;
  *  - webapp: the cabinet opened from a bot button inside Telegram (signed init data);
  *  - handoff: the mini-app hands its signed-in user over to the cabinet with a one-time code.
  * A session is a short client access token plus a rotating refresh token (stored hashed).
  */
 export const TELEGRAM_TOKEN_URL = 'https://oauth.telegram.org/token';
+export const TELEGRAM_AUTH_URL = 'https://oauth.telegram.org/auth';
 
 /** OIDC code exchange at Telegram's token endpoint (client_secret_basic + PKCE). Returns the id_token. */
 export async function exchangeCode(url: string, client: { clientId: string; clientSecret: string }, code: string, verifier: string, redirectUri: string): Promise<string> {
@@ -40,23 +43,41 @@ export async function exchangeCode(url: string, client: { clientId: string; clie
 export const LOGIN_TTL_S = 300;
 export const HANDOFF_TTL_S = 120;
 export const CODE_ATTEMPTS = 5;
-const PER_ACCOUNT_15M = 5;
-const PER_IP_1H = 20;
+/** A rotated-out refresh token shown again within this window is a race between tabs, later it is a leak. */
+export const REFRESH_REUSE_GRACE_S = 60;
 
 export const newCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, '0');
 export const newSecret = (): string => randomBytes(32).toString('base64url');
 export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 /** Codes are short, so they are keyed with a server secret and the login id (no rainbow tables, no reuse). */
 export const codeHash = (pepper: string, loginId: string, code: string): string => createHmac('sha256', pepper).update(`${loginId}:${code}`).digest('hex');
+/** WEB_CODE_PEPPER when set; otherwise a key derived from INTERNAL_TOKEN, so the shared token itself never keys the codes. */
+export const codePepper = (internalToken: string, explicit?: string): string =>
+  explicit || createHmac('sha256', internalToken).update('makon/web-login/code-pepper/v1').digest('hex');
+/** The 2-digit number the browser shows for number matching. */
+export const newMatch = (): number => randomInt(10, 100);
+/** The three numbers the bot offers: the right one and two different decoys, shuffled. */
+export function matchChoices(match: number, rnd: (min: number, max: number) => number = randomInt): number[] {
+  const out = [match];
+  while (out.length < 3) {
+    const n = rnd(10, 100);
+    if (!out.includes(n)) out.push(n);
+  }
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = rnd(0, i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
 export const maskPhone = (p: string | null): string | null => p ? p.replace(/^(\+998)(\d{2})\d{3}(\d{2})(\d{2})$/, '$1 $2 *** $3 $4') : null;
 
 /** "Chrome · macOS" from a User-Agent: shown in the bot message and the sessions list. */
 export function device(ua: string | undefined | null): string {
   const s = ua ?? '';
-  const browser = /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera/.test(s) ? 'Opera' : /YaBrowser/.test(s) ? 'Яндекс Браузер' : /Firefox\//.test(s) ? 'Firefox'
+  const browser = /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera/.test(s) ? 'Opera' : /YaBrowser/.test(s) ? 'Yandex Browser' : /Firefox\//.test(s) ? 'Firefox'
     : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : /Telegram/i.test(s) ? 'Telegram' : null;
   const os = /iPhone|iPad/.test(s) ? 'iOS' : /Android/.test(s) ? 'Android' : /Mac OS X|Macintosh/.test(s) ? 'macOS' : /Windows/.test(s) ? 'Windows' : /Linux/.test(s) ? 'Linux' : null;
-  return [browser, os].filter(Boolean).join(' · ') || 'Браузер';
+  return [browser, os].filter(Boolean).join(' · ') || 'Browser';
 }
 
 type Account = Record<string, any>;
@@ -65,6 +86,8 @@ type Opts = {
   accessTtl: number;
   sessionDays: number;
   pepper: string;
+  /** sign-in starts allowed per IP per hour and per account per 15 minutes */
+  limits: { perIpHour: number; perAccount15m: number };
   botToken: string;
   botUrl: string;
   internalToken: string;
@@ -107,7 +130,8 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     return session(a, sid, refresh);
   };
   const session = (a: Account, sid: string, refresh: string) => ({
-    access_token: signClientToken(o.privateKey, { sub: a.id, kind: a.kind, tg: Number(a.telegram_id) }, o.accessTtl),
+    // sid: the gateway refuses the token as soon as the session is revoked (sign-out on another device)
+    access_token: signClientToken(o.privateKey, { sub: a.id, kind: a.kind, tg: Number(a.telegram_id), sid }, o.accessTtl),
     token_type: 'Bearer', expires_in: o.accessTtl, refresh_token: refresh, session_id: sid, account: o.me(a),
   });
   const byTelegram = async (telegramId: number) => {
@@ -120,12 +144,12 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
 
   r.get('/v1/auth/web/config', async () => ok({
     // the redirect flow needs the client secret on our side; without it the cabinet hides the button
-    telegram_login: o.telegramLogin?.clientSecret ? { client_id: o.telegramLogin.clientId, auth_url: 'https://oauth.telegram.org/auth', scope: 'openid profile phone' } : null,
+    telegram_login: o.telegramLogin?.clientSecret ? { client_id: o.telegramLogin.clientId, auth_url: TELEGRAM_AUTH_URL, scope: 'openid profile phone' } : null,
     bot_username: o.botUsername || null,
     code_ttl: LOGIN_TTL_S,
   }));
 
-  // ---- by phone: code from the bot or «Это я» ------------------------------------------------------
+  // ---- by phone: code from the bot or number matching ----------------------------------------------------
   r.post('/v1/auth/web/start', async c => {
     const b = await c.json();
     only(b, ['phone']);
@@ -133,26 +157,32 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     if (!phone) throw new Fail('VALIDATION_ERROR', { field: 'phone' });
     const from = ip(c);
     const recent = Number((await pool.query(`SELECT count(*) FROM accounts.web_login WHERE ip = $1 AND kind = 'phone' AND created_at > now() - interval '1 hour'`, [from])).rows[0].count);
-    if (recent >= PER_IP_1H) throw new Fail('RATE_LIMITED', {}, 600);
-    const acc = (await pool.query(`SELECT id FROM accounts.account WHERE phone = $1 AND phone_verified_at IS NOT NULL`, [phone])).rows[0];
+    if (recent >= o.limits.perIpHour) throw new Fail('RATE_LIMITED', {}, 600);
     const id = uuidv7();
     const poll = newSecret();
-    if (!acc) {
-      await pool.query(`INSERT INTO accounts.web_login (id, poll_hash, status, ip, user_agent, expires_at) VALUES ($1, $2, 'unknown', $3, $4, now())`, [id, sha256(poll), from, ua(c)]);
-      throw new Fail('LOGIN_PHONE_UNKNOWN');
-    }
+    // Every attempt leaves a row, also a refused one, so it counts toward the per-IP limit (no free phone probing).
+    const refuse = async (accountId: string | null, status: 'unknown' | 'denied', f: Fail): Promise<never> => {
+      await pool.query(`INSERT INTO accounts.web_login (id, account_id, poll_hash, status, ip, user_agent, expires_at, decided_at) VALUES ($1, $2, $3, $4, $5, $6, now(), now())`,
+        [id, accountId, sha256(poll), status, from, ua(c)]);
+      throw f;
+    };
+    const acc = (await pool.query(`SELECT id FROM accounts.account WHERE phone = $1 AND phone_verified_at IS NOT NULL`, [phone])).rows[0];
+    if (!acc) return refuse(null, 'unknown', new Fail('LOGIN_PHONE_UNKNOWN'));
     const a = await o.loadAccount(acc.id);
-    check(a);
+    const allowed = cabinetAllowed(a);
+    if (allowed !== 'ok') return refuse(a.id, 'denied', new Fail(allowed === 'blocked' ? 'ACCOUNT_BLOCKED' : 'REGISTRATION_REQUIRED'));
     const mine = Number((await pool.query(`SELECT count(*) FROM accounts.web_login WHERE account_id = $1 AND kind = 'phone' AND created_at > now() - interval '15 minutes'`, [a.id])).rows[0].count);
-    if (mine >= PER_ACCOUNT_15M) throw new Fail('RATE_LIMITED', {}, 300);
+    // counted per IP, not toward the account (someone hammering a number must not extend its lock)
+    if (mine >= o.limits.perAccount15m) return refuse(null, 'denied', new Fail('RATE_LIMITED', {}, 300));
     const code = newCode();
-    await pool.query(`INSERT INTO accounts.web_login (id, account_id, code_hash, poll_hash, ip, user_agent, expires_at)
-      VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))`, [id, a.id, codeHash(o.pepper, id, code), sha256(poll), from, ua(c), LOGIN_TTL_S]);
+    const match = newMatch();
+    await pool.query(`INSERT INTO accounts.web_login (id, account_id, code_hash, match, poll_hash, ip, user_agent, expires_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`, [id, a.id, codeHash(o.pepper, id, code), match, sha256(poll), from, ua(c), LOGIN_TTL_S]);
     let sent: { status: string; mode: string };
     try {
       sent = await callService(o.botUrl, '/internal/v1/login-code', {
         token: o.internalToken, requestId: c.requestId,
-        body: { telegram_id: Number(a.telegram_id), lang: a.lang, code, login_id: id, device: device(ua(c)), ttl_min: Math.round(LOGIN_TTL_S / 60) },
+        body: { telegram_id: Number(a.telegram_id), lang: a.lang, code, login_id: id, device: device(ua(c)), ip: from, choices: matchChoices(match), ttl_min: Math.round(LOGIN_TTL_S / 60) },
       });
     } catch (err) {
       await pool.query(`UPDATE accounts.web_login SET status = 'denied', decided_at = now() WHERE id = $1`, [id]);
@@ -164,6 +194,8 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     }
     return ok({
       login_id: id, poll_token: poll, expires_in: LOGIN_TTL_S, phone: maskPhone(phone), bot_username: o.botUsername || null,
+      // shown big in the browser: the person taps the same number in the bot
+      match,
       // local development without a bot token: the code is returned instead of being sent
       ...(o.devLogin && sent.mode === 'log' ? { dev_code: code } : {}),
     }, 201);
@@ -200,7 +232,7 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     return ok(out.session);
   });
 
-  /** The browser waits here for «Это я» in Telegram. */
+  /** The browser waits here while the person taps the matching number in Telegram. */
   r.post('/v1/auth/web/poll', async c => {
     const b = await c.json();
     only(b, ['login_id', 'poll_token']);
@@ -211,7 +243,8 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
         if (row.expired) throw new Fail('LOGIN_EXPIRED');
         return ok({ status: 'pending', expires_in: Math.max(0, Math.round((new Date(row.expires_at).getTime() - Date.now()) / 1000)) });
       }
-      if (row.status !== 'approved') throw new Fail('LOGIN_EXPIRED');
+      // an approval is picked up within the attempt's lifetime only
+      if (row.status !== 'approved' || row.expired) throw new Fail('LOGIN_EXPIRED');
       await db.query(`UPDATE accounts.web_login SET status = 'used' WHERE id = $1`, [row.id]);
       const a = await o.loadAccount(row.account_id);
       check(a);
@@ -230,7 +263,8 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     const b = await c.json();
     only(b, ['id_token', 'nonce', 'code', 'code_verifier', 'redirect_uri']);
     let token = str(b, 'id_token', { max: 8192, optional: true });
-    const nonce = str(b, 'nonce', { max: 100, optional: true });
+    // the popup's id_token comes straight from the browser: without our nonce it could be replayed
+    const nonce = token ? reqStr(b, 'nonce', { min: 16, max: 100 }) : str(b, 'nonce', { max: 100, optional: true });
     if (!token) {
       const code = reqStr(b, 'code', { max: 512 });
       const verifier = reqStr(b, 'code_verifier', { min: 43, max: 128, pattern: /^[A-Za-z0-9._~-]+$/ });
@@ -262,6 +296,8 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
 
   // ---- handoff from the mini-app -------------------------------------------------------------------------
   r.post('/v1/me/web-handoff', async c => {
+    // only the mini-app hands over; a cabinet token must not mint more sessions
+    if (header(c.req, 'x-session-id')) throw new Fail('FORBIDDEN', { reason: 'web_session' });
     const a = await o.loadAccount(customer(c.who));
     check(a);
     const code = newSecret();
@@ -287,22 +323,36 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
   r.post('/v1/auth/web/refresh', async c => {
     const b = await c.json();
     only(b, ['refresh_token']);
-    const old = reqStr(b, 'refresh_token', { max: 100 });
-    return tx(pool, async db => {
-      const s = (await db.query(`SELECT id, account_id FROM accounts.web_session WHERE refresh_hash = $1 AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`, [sha256(old)])).rows[0];
-      if (!s) throw new Fail('AUTH_INVALID_TOKEN');
+    const old = sha256(reqStr(b, 'refresh_token', { max: 100 }));
+    const out = await tx(pool, async db => {
+      const s = (await db.query(`SELECT id, account_id FROM accounts.web_session WHERE refresh_hash = $1 AND revoked_at IS NULL AND expires_at > now() FOR UPDATE`, [old])).rows[0];
+      if (!s) {
+        // A rotated-out token: two tabs refreshing at once (within the grace window), or a stolen copy.
+        const prev = (await db.query(`SELECT id, rotated_at < now() - make_interval(secs => $2) AS late FROM accounts.web_session
+          WHERE prev_refresh_hash = $1 AND revoked_at IS NULL FOR UPDATE`, [old, REFRESH_REUSE_GRACE_S])).rows[0];
+        if (prev?.late) {
+          await db.query(`UPDATE accounts.web_session SET revoked_at = now() WHERE id = $1`, [prev.id]);
+          log('warn', 'web session refresh token reused, session revoked', { session_id: prev.id, request_id: c.requestId });
+          return { revoked: true } as const;
+        }
+        throw new Fail('AUTH_INVALID_TOKEN');
+      }
       const a = await o.loadAccount(s.account_id);
       if (cabinetAllowed(a) !== 'ok') {
         await db.query(`UPDATE accounts.web_session SET revoked_at = now() WHERE id = $1`, [s.id]);
-        throw new Fail(a.status === 'blocked' ? 'ACCOUNT_BLOCKED' : 'REGISTRATION_REQUIRED');
+        return { refused: a.status === 'blocked' ? 'ACCOUNT_BLOCKED' : 'REGISTRATION_REQUIRED' } as const;
       }
       const refresh = newSecret();
       // rotation; the session lives on while it is used (sliding window)
-      await db.query(`UPDATE accounts.web_session SET refresh_hash = $2, last_used_at = now(), ip = $3, expires_at = now() + make_interval(days => $4) WHERE id = $1`,
-        [s.id, sha256(refresh), ip(c), o.sessionDays]);
+      await db.query(`UPDATE accounts.web_session SET prev_refresh_hash = refresh_hash, rotated_at = now(), refresh_hash = $2, last_used_at = now(), ip = $3,
+        expires_at = now() + make_interval(days => $4) WHERE id = $1`, [s.id, sha256(refresh), ip(c), o.sessionDays]);
       await db.query(`INSERT INTO accounts.activity_day (account_id) VALUES ($1) ON CONFLICT DO NOTHING`, [a.id]);
-      return ok(session(a, s.id, refresh));
+      return { session: session(a, s.id, refresh) };
     });
+    // the revocation is committed before the error goes out (an error inside tx would roll it back)
+    if ('revoked' in out) throw new Fail('SESSION_REVOKED', { reason: 'refresh_reuse' });
+    if ('refused' in out) throw new Fail(out.refused as 'ACCOUNT_BLOCKED' | 'REGISTRATION_REQUIRED');
+    return ok(out.session);
   });
   r.post('/v1/auth/web/logout', async c => {
     const b = await c.json();
@@ -333,21 +383,32 @@ export function registerWeb(r: Router, pool: Pool, o: Opts) {
     return ok({ revoked: u.rowCount });
   });
 
-  // ---- the bot reports «Это я» / «Это не я» ---------------------------------------------------------------
+  // ---- the bot reports a tapped number / «Это не я» -------------------------------------------------------------
   r.post('/internal/v1/web-login/decide', async c => {
     const b = await c.json();
     const id = uuidParam(reqStr(b, 'login_id', { max: 40 }), 'login_id');
     const tg = int(b, 'telegram_id', { min: 1 })!;
     const decision = oneOf(b, 'decision', ['approve', 'deny'] as const)!;
-    const row = (await pool.query(`UPDATE accounts.web_login w SET status = $3, decided_at = now()
-      FROM accounts.account a WHERE w.id = $1 AND a.id = w.account_id AND a.telegram_id = $2 AND w.kind = 'phone' AND w.status = 'pending' AND w.expires_at > now()
-      RETURNING w.user_agent`, [id, tg, decision === 'approve' ? 'approved' : 'denied'])).rows[0];
-    if (!row) {
-      const cur = (await pool.query(`SELECT w.status, w.expires_at < now() AS expired FROM accounts.web_login w JOIN accounts.account a ON a.id = w.account_id
-        WHERE w.id = $1 AND a.telegram_id = $2`, [id, tg])).rows[0];
-      return ok({ result: !cur ? 'unknown' : cur.status === 'used' || cur.status === 'approved' ? 'done' : cur.status === 'denied' ? 'denied' : 'expired' });
-    }
-    return ok({ result: decision === 'approve' ? 'approved' : 'denied', device: device(row.user_agent) });
+    const number = int(b, 'number', { min: 0, max: 99, optional: true });
+    return tx(pool, async db => {
+      const row = (await db.query(`SELECT w.status, w.match, w.user_agent, w.ip, w.expires_at < now() AS expired FROM accounts.web_login w
+        JOIN accounts.account a ON a.id = w.account_id WHERE w.id = $1 AND a.telegram_id = $2 AND w.kind = 'phone' FOR UPDATE OF w`, [id, tg])).rows[0];
+      if (!row) return ok({ result: 'unknown' });
+      if (row.status !== 'pending' || row.expired) {
+        return ok({ result: row.status === 'used' || row.status === 'approved' ? 'done' : row.status === 'denied' ? 'denied' : 'expired' });
+      }
+      // number matching: a tap on a number other than the one in the browser refuses the attempt for good
+      const result = decision === 'deny' ? 'denied' : number === row.match ? 'approved' : 'mismatch';
+      await db.query(`UPDATE accounts.web_login SET status = $2, decided_at = now() WHERE id = $1`, [id, result === 'approved' ? 'approved' : 'denied']);
+      return ok({ result, device: device(row.user_agent), ip: row.ip });
+    });
+  });
+
+  /** The gateway asks whether a cabinet token's session is still alive (cached there for a few seconds). */
+  r.get('/internal/v1/web-sessions/:sid', async c => {
+    const sid = uuidParam(c.params.sid, 'sid');
+    const alive = (await pool.query(`SELECT 1 FROM accounts.web_session WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()`, [sid])).rowCount;
+    return ok({ alive: Boolean(alive) });
   });
 
   // housekeeping: old attempts and dead sessions

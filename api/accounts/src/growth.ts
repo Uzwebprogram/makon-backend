@@ -86,7 +86,7 @@ export function assign(key: string, accountId: string, variants: Variant[]): Var
   return variants[variants.length - 1];
 }
 
-function variantsOf(v: unknown): Variant[] {
+export function variantsOf(v: unknown): Variant[] {
   if (!Array.isArray(v) || v.length < 2 || v.length > 5) throw new Fail('VALIDATION_ERROR', { field: 'variants', reason: '2..5' });
   const out = v.map((x: any) => {
     if (!x || typeof x !== 'object') throw new Fail('VALIDATION_ERROR', { field: 'variants' });
@@ -97,6 +97,7 @@ function variantsOf(v: unknown): Variant[] {
     };
   });
   if (new Set(out.map(x => x.key)).size !== out.length) throw new Fail('VALIDATION_ERROR', { field: 'variants', reason: 'duplicate_key' });
+  if (out.reduce((sum, x) => sum + x.weight, 0) !== 100) throw new Fail('VALIDATION_ERROR', { field: 'variants', reason: 'weights_sum_100' });
   if (JSON.stringify(out).length > 4000) throw new Fail('VALIDATION_ERROR', { field: 'variants', reason: 'too_long' });
   return out;
 }

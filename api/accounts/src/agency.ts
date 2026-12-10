@@ -15,7 +15,7 @@ import { normalizePhone } from './telegram.ts';
 const S = 'accounts';
 export const MAX_AGENTS = 100;
 
-type Opts = { botUrl: string; internalToken: string; cabinetUrl: string };
+type Opts = { botUrl: string; internalToken: string; cabinetUrl: string; invitesPerDay: number };
 
 export function registerAgency(r: Router, pool: Pool, o: Opts) {
   const membership = async (who: string) => (await pool.query(
@@ -34,10 +34,11 @@ export function registerAgency(r: Router, pool: Pool, o: Opts) {
     if (a.kind !== 'realtor' || !a.phone_verified_at) throw new Fail('FORBIDDEN', { reason: 'realtor_only' });
     return a;
   };
-  const notify = (telegramId: number, text: string) => {
+  /** A bot message in the recipient's language: the bot fills its own template (messages.ts) and the button label. */
+  const notify = (to: { telegram_id: string | number; lang: string }, template: 'agencyInvite' | 'agencyJoined', params: Record<string, string>) => {
     callService(o.botUrl, '/internal/v1/broadcast', {
       token: o.internalToken,
-      body: { telegram_id: telegramId, text, ...(o.cabinetUrl ? { button_text: 'Открыть кабинет', url: o.cabinetUrl } : {}) },
+      body: { telegram_id: Number(to.telegram_id), lang: to.lang, template, params, ...(o.cabinetUrl ? { button: 'cabinet', url: o.cabinetUrl } : {}) },
     }).catch(err => log('warn', 'agency notify failed', { error: String(err) }));
   };
 
@@ -110,12 +111,16 @@ export function registerAgency(r: Router, pool: Pool, o: Opts) {
     only(b, ['phone']);
     const phone = normalizePhone(reqStr(b, 'phone', { max: 30 }));
     if (!phone) throw new Fail('VALIDATION_ERROR', { field: 'phone' });
-    const target = (await pool.query(`SELECT id, telegram_id, kind, status FROM accounts.account WHERE phone = $1 AND phone_verified_at IS NOT NULL`, [phone])).rows[0];
+    const target = (await pool.query(`SELECT id, telegram_id, lang, kind, status FROM accounts.account WHERE phone = $1 AND phone_verified_at IS NOT NULL`, [phone])).rows[0];
     if (!target) throw new Fail('LOGIN_PHONE_UNKNOWN');
     if (target.id === who) throw new Fail('VALIDATION_ERROR', { field: 'phone', reason: 'self' });
     if (target.status === 'blocked') throw new Fail('ACCOUNT_BLOCKED');
     if (target.kind !== 'realtor') throw new Fail('VALIDATION_ERROR', { field: 'phone', reason: 'not_realtor' });
     await tx(pool, async db => {
+      // every invitation is a bot message to a stranger: capped per agency per day (the audit log keeps taken-back ones too)
+      const today = Number((await db.query(`SELECT count(*) FROM accounts.audit_log WHERE action = 'agency.invite' AND details->>'agency' = $1 AND created_at > now() - interval '24 hours'`,
+        [m.agency_id])).rows[0].count);
+      if (today >= o.invitesPerDay) throw new Fail('RATE_LIMITED', { reason: 'agency_invites', limit: o.invitesPerDay }, 3600);
       const n = Number((await db.query(`SELECT count(*) FROM accounts.agency_member WHERE agency_id = $1`, [m.agency_id])).rows[0].count);
       if (n >= MAX_AGENTS) throw new Fail('REQUEST_LIMIT_REACHED', { limit: MAX_AGENTS });
       if ((await db.query(`SELECT 1 FROM accounts.agency_member WHERE account_id = $1 AND status = 'active'`, [target.id])).rowCount) throw new Fail('ALREADY_EXISTS', { reason: 'in_agency' });
@@ -123,7 +128,7 @@ export function registerAgency(r: Router, pool: Pool, o: Opts) {
       if (!ins.rowCount) throw new Fail('ALREADY_EXISTS', { reason: 'invited' });
       await audit(db, S, c, 'agency.invite', 'account', target.id, { agency: m.agency_id });
     });
-    notify(Number(target.telegram_id), `Агентство «${m.name}» приглашает вас в команду Makon. Принять приглашение можно в кабинете.`);
+    notify(target, 'agencyInvite', { agency: m.name });
     return ok(await view(who), 201);
   });
 
@@ -150,7 +155,7 @@ export function registerAgency(r: Router, pool: Pool, o: Opts) {
     const b = await c.json();
     only(b, ['decision']);
     const decision = oneOf(b, 'decision', ['accept', 'decline'] as const)!;
-    let owner: { telegram_id: string; first_name: string } | undefined;
+    let owner: { telegram_id: string; lang: string; first_name: string } | undefined;
     await tx(pool, async db => {
       const inv = (await db.query(`SELECT g.name, g.owner_id FROM accounts.agency_member m JOIN accounts.agency g ON g.id = m.agency_id
         WHERE m.agency_id = $1 AND m.account_id = $2 AND m.status = 'invited' FOR UPDATE OF m`, [agencyId, who])).rows[0];
@@ -164,9 +169,9 @@ export function registerAgency(r: Router, pool: Pool, o: Opts) {
       await db.query(`DELETE FROM accounts.agency_member WHERE account_id = $1 AND status = 'invited'`, [who]);
       await db.query(`UPDATE accounts.realtor_profile SET agency = $2 WHERE account_id = $1`, [who, inv.name]);
       await audit(db, S, c, 'agency.join', 'agency', agencyId, {});
-      owner = (await db.query(`SELECT a.telegram_id, (SELECT first_name || ' ' || last_name FROM accounts.account WHERE id = $2) AS first_name FROM accounts.account a WHERE a.id = $1`, [inv.owner_id, who])).rows[0];
+      owner = (await db.query(`SELECT a.telegram_id, a.lang, (SELECT first_name || ' ' || last_name FROM accounts.account WHERE id = $2) AS first_name FROM accounts.account a WHERE a.id = $1`, [inv.owner_id, who])).rows[0];
     });
-    if (owner) notify(Number(owner.telegram_id), `${owner.first_name.trim() || 'Агент'} принял(а) приглашение и теперь в вашей команде.`);
+    if (owner) notify(owner, 'agencyJoined', { name: (owner.first_name ?? '').trim() });
     return ok(await view(who));
   });
 

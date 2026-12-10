@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { Fail, type Lang } from '../../lib/errors.ts';
-import { audit, customer, ok, staff, tx, type Ctx, type Router } from '../../lib/http.ts';
+import { audit, customer, ok, page, paging, staff, tx, type Ctx, type Router } from '../../lib/http.ts';
 import { callService } from '../../lib/internal.ts';
 import { enqueue } from '../../lib/outbox.ts';
 import { idParam, int, num, oneOf, only, qOne, reqStr, str, strList } from '../../lib/valid.ts';
@@ -56,18 +56,23 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
     return a;
   };
 
-  const mine = async (db: Pool | PoolClient, who: string, lang: Lang, id?: number) => {
+  const view = async (x: Record<string, any>, lang: Lang) => ({
+    ...(await o.card(x, lang, new Set())),
+    description: x.description, moderation: x.moderation, moderation_note: x.moderation === 'rejected' ? x.moderation_note : null,
+    // why it is not in the feed: 'stale', 'rejected', a moderator's reason or a report ('scam report') while hidden;
+    // 'rented' («Сдано») or 'merged into …' once archived
+    hidden_reason: x.status === 'hidden' || x.status === 'archived' ? x.hidden_reason : null,
+    views: x.views, favorites: x.favorites, contacts: x.contacts, confirmed_at: x.confirmed_at, created_at: x.created_at,
+    needs_confirm: x.status === 'active' && (!x.confirmed_at || Date.now() - new Date(x.confirmed_at).getTime() > FRESH_DAYS * 86400_000),
+  });
+  /** Own listings, live first; deleted ones never. limit + 1 rows are fetched so the caller can tell whether more follow. */
+  const mine = async (db: Pool | PoolClient, who: string, lang: Lang, id?: number, limit = 100, offset = 0) => {
     const rows = (await db.query(`SELECT l.*, (SELECT count(DISTINCT p.channel) FROM listings.post p WHERE p.listing_id = l.id)::int AS channels,
         (SELECT count(*) FROM listings.favorite f WHERE f.listing_id = l.id)::int AS favorites,
         (SELECT count(*) FROM listings.contact_reveal cr WHERE cr.listing_id = l.id)::int AS contacts
-      FROM listings.listing l WHERE l.author_id = $1 AND l.hidden_reason IS DISTINCT FROM 'deleted' ${id ? 'AND l.id = $2' : ''} ORDER BY (l.status = 'archived'), l.created_at DESC LIMIT 100`, id ? [who, id] : [who])).rows;
-    return Promise.all(rows.map(async x => ({
-      ...(await o.card(x, lang, new Set())),
-      description: x.description, moderation: x.moderation, moderation_note: x.moderation === 'rejected' ? x.moderation_note : null,
-      hidden_reason: x.status === 'hidden' ? x.hidden_reason : null,
-      views: x.views, favorites: x.favorites, contacts: x.contacts, confirmed_at: x.confirmed_at, created_at: x.created_at,
-      needs_confirm: x.status === 'active' && (!x.confirmed_at || Date.now() - new Date(x.confirmed_at).getTime() > FRESH_DAYS * 86400_000),
-    })));
+      FROM listings.listing l WHERE l.author_id = $1 AND l.hidden_reason IS DISTINCT FROM 'deleted' AND ($2::bigint IS NULL OR l.id = $2)
+      ORDER BY (l.status = 'archived'), l.created_at DESC, l.id DESC LIMIT $3 OFFSET $4`, [who, id ?? null, limit, offset])).rows;
+    return Promise.all(rows.map(x => view(x, lang)));
   };
   const one = async (db: Pool | PoolClient, who: string, lang: Lang, id: number) => {
     const [x] = await mine(db, who, lang, id);
@@ -75,7 +80,13 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
     return x;
   };
 
-  r.get('/v1/me/listings', async c => ok({ items: await mine(pool, customer(c.who), c.lang) }));
+  /** ?limit= (1..100, default 100), ?cursor= or ?page=: the usual page shape (items, next_cursor, …). */
+  r.get('/v1/me/listings', async c => {
+    const { limit, offset } = paging(c.query, 100, 100);
+    return ok(page(await mine(pool, customer(c.who), c.lang, undefined, limit + 1, offset), limit, offset));
+  });
+  /** One own listing in any state but deleted (the cabinet's edit and detail screens). */
+  r.get('/v1/me/listings/:id', async c => ok(await one(pool, customer(c.who), c.lang, idParam(c.params.id))));
 
   r.post('/v1/me/listings', async c => {
     const a = await author(c);
