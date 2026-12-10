@@ -108,6 +108,7 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
   const withPhoto: { card: Card; media: string }[] = [];
   const inputs = await Promise.all(cards.map((c, i) => photoInput(c, `p${i}`, files)));
   cards.forEach((card, i) => { if (inputs[i]) withPhoto.push({ card, media: inputs[i]! }); });
+  log('info', 'radar digest sending', { digest_id: d.digest_id, listings: cards.length, total: d.count, photos: withPhoto.length });
 
   if (withPhoto.length >= 2 && sent.has(eventId + ':album')) {
     // a retry after the album went out but the text did not: send only the text

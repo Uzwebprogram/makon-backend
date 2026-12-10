@@ -83,8 +83,9 @@ export async function runDigest(d: Deps, hour: number): Promise<number> {
     try {
       const acc = await callService<{ telegram_id: number; lang: string; notify_mode: string; status: string }>(d.accountsUrl, `/internal/v1/accounts/${p.account_id}`, { token: d.internalToken });
       const drop = acc.status !== 'active' || acc.notify_mode === 'off';
-      if (!drop && !dueFor(acc.notify_mode, hour, d.quiet)) continue;
+      if (!drop && !dueFor(acc.notify_mode, hour, d.quiet)) { log('info', 'digest waits for its hour', { account_id: p.account_id, notify_mode: acc.notify_mode, hour }); continue; }
       const ids = [...new Set(p.ids.map(Number))].slice(0, 50);
+      if (drop) log('info', 'digest dropped', { account_id: p.account_id, status: acc.status, notify_mode: acc.notify_mode, matches: p.ids.length });
       const cards = drop ? [] : pickCards((await callService<{ items: DigestCard[] }>(d.listingsUrl, '/internal/v1/listings/lookup', { token: d.internalToken, body: { ids }, lang: acc.lang })).items, ids);
       await tx(pool, async db => {
         if (cards.length) {
@@ -94,7 +95,9 @@ export async function runDigest(d: Deps, hour: number): Promise<number> {
             [id, p.account_id, acc.telegram_id, cards.length, JSON.stringify(shown)]);
           await enqueue(db, 'radar', 'notify.digest', { account_id: p.account_id, digest_id: id, count: cards.length, listings: shown });
           sent++;
+          log('info', 'digest queued', { account_id: p.account_id, digest_id: id, matches: p.ids.length, active: cards.length });
         }
+        if (!cards.length && !drop) log('info', 'digest empty: matched flats no longer active', { account_id: p.account_id, matches: p.ids.length });
         await db.query(`UPDATE radar.match m SET notified_at = now() FROM radar.request r
           WHERE r.id = m.request_id AND r.account_id = $1 AND m.notified_at IS NULL AND m.listing_id = ANY($2::bigint[])`, [p.account_id, p.ids]);
       });
