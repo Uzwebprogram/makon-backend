@@ -1,0 +1,2 @@
+# The rules need nothing; the Claude extractor (pipeline/ai_extract.py) needs the Anthropic SDK.
+anthropic>=2.19,<3

@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import clients
+from . import ai_extract, clients
 from .process import process_batch
 
 log = logging.getLogger("collector")
@@ -132,6 +132,7 @@ def tick() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format='{"level":"%(levelname)s","service":"collector","msg":"%(message)s"}')
+    ai_extract.log_status()
     log.info("collector started, tick %ss", TICK_SECONDS)
     while True:
         tick()

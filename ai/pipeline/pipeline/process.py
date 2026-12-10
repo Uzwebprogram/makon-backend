@@ -4,7 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from . import clients
+from . import ai_extract, clients
 from .extract import Extracted, extract
 
 log = logging.getLogger("pipeline")
@@ -21,6 +21,7 @@ def process_batch(posts: list[dict], source_id: int | None = None, districts: li
     for p in posts:
         last_id = max(last_id, int(p.get("message_id", 0)))
         x = extract(p["text"], districts, p.get("channel"), source_title)
+        x = ai_extract.improve(x, p["text"], districts, p.get("channel"))
         if not isinstance(x, Extracted):
             stats["skipped"] += 1
             reasons[x.reason] = reasons.get(x.reason, 0) + 1

@@ -84,7 +84,7 @@ run radar PORT=3300 PGDATABASE=radar PGUSER=radar_app PGPASSWORD=$RADAR_APP_PASS
 run operations PORT=3400 PGDATABASE=operations PGUSER=operations_app PGPASSWORD=$OPERATIONS_APP_PASSWORD
 run telegram-bot PORT=3500 GATEWAY_URL=http://127.0.0.1:${PORT:-8080} MINI_APP_URL=${MINI_APP_URL:-https://makon-mini-app.vercel.app} \
   TELEGRAM_WEBHOOK_URL=${TELEGRAM_WEBHOOK_URL:-${PUBLIC:+$PUBLIC/v1/telegram/webhook}}
-# pipeline (rule-based extraction) and the Telegram channel collector (public t.me/s pages)
+# pipeline (rule-based extraction, Claude for posts the rules cannot read when ANTHROPIC_API_KEY is set) and the Telegram channel collector (public t.me/s pages)
 (cd /app/py && exec env PORT=3600 python3 -m pipeline.server) &
 (cd /app/py && exec python3 -m pipeline.collector) &
 # site parsers (OLX.uz, joymee.uz): schedule and run log live in Operations, see the admin page "Парсеры"
