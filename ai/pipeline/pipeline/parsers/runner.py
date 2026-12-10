@@ -1,5 +1,5 @@
 """Site parser worker: runs the site parsers (OLX.uz, joymee.uz, top.johny.uz, uybor.uz, realt24.uz, myijara.uz,
-realting.uz, uysot.uz) on their schedule and on staff request.
+realting.uz, hata.uz, birbir.uz, uysot.uz) on their schedule and on staff request.
 
 Every TICK seconds it asks Operations which parsers are due (interval passed, or "Запустить сейчас"
 pressed in the admin panel). A run walks the newest-first listing pages up to max_pages, stops early once
@@ -24,13 +24,13 @@ import time
 import urllib.error
 
 from .. import clients as default_clients
-from . import johny, joymee, myijara, olx, realt24, realting, uybor, uysot
+from . import birbir, hata, johny, joymee, myijara, olx, realt24, realting, uybor, uysot
 from .common import parse_time
 from .http import Fetcher, FetchError
 
 log = logging.getLogger("parsers")
 SITES = {"olx": olx, "joymee": joymee, "johny": johny, "uybor": uybor, "realt24": realt24, "myijara": myijara,
-         "realting": realting, "uysot": uysot}
+         "realting": realting, "uysot": uysot, "hata": hata, "birbir": birbir}
 TICK_SECONDS = int(os.environ.get("PARSER_TICK_SECONDS", "20"))
 FLUSH_EVERY = 20
 OVERLAP = dt.timedelta(minutes=30)  # re-check a little before the cursor: ads may appear with a delay

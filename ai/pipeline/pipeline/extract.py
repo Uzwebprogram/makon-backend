@@ -48,7 +48,7 @@ LOCAL_PHONE = re.compile(r"(?<![\d+$])(9[0-9]|33|50|55|77|88|20|71|78)[\s\-]?(\d
 TG_HANDLE = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{4,31})")
 COMMISSION = re.compile(r"(\d{1,3})\s*%")
 POSTPOSITION = re.compile(r"(yonida|yaqin|tepasida|oldida|orqasida|dan\b|ga\b|рядом|возле)", re.I)
-LANDMARK = re.compile(r"(?:м\.|метро|metro|mo'ljal|ориентир)\s*[:\-]?\s*([^\n,.;]{3,40})", re.I)
+LANDMARK = re.compile(r"(?:(?<![^\W\d_])м\.|метро|metro|mo'ljal|ориентир)\s*[:\-]?\s*([^\n,.;]{3,40})", re.I)
 
 
 @dataclass
