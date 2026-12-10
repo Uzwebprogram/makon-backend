@@ -87,3 +87,18 @@ test('a match that waits for staff or was rejected can only make a suspect', () 
   const m = bestMatch(flat, [{ ...flat, source: 'uybor', capped: true }])!;
   assert.ok(m.score < DUP.duplicate && m.score >= DUP.suspect, String(m.score));
 });
+
+test('Telegram: a $100 bed share is not offered as a duplicate of a $700 flat in the same district', async () => {
+  process.env.INTERNAL_TOKEN ??= 'test-internal-token';
+  const { bestSimilar } = await import('../src/ingest.ts');
+  const post = { channel: '@bez_makler', message_id: 1, posted_at: '2026-12-10T10:00:00Z', text: 'Qizlarga sheriklik 2 xonali uy Yakkasaroy', photos: [],
+    rooms: 2, area: null, floor: null, floors: null, price_usd: 100, district_id: 7, landmark: null, owner_kind: 'unknown' as const,
+    commission_pct: null, phone: null, telegram: null, description: '' };
+  const flat700 = { id: 620, phone_hash: null, rooms: 2, district_id: 7, area: null, floor: 6, floors: 12, price_usd: 700, description: 'Аренда Яккасарайский район', channels: ['@kvartira_dom_arenda'] };
+  assert.equal(bestSimilar(post, null, [flat700]), null);
+  // the same flat with the same price, area and floor is still suggested, with the real reasons
+  const same = bestSimilar({ ...post, price_usd: 700, area: 60, floor: 6, floors: 12 }, null, [{ ...flat700, area: 61 }]);
+  assert.equal(same?.id, 620);
+  assert.ok(same!.score >= DUP.suspect);
+  assert.ok(same!.reasons.includes('тот же этаж') && same!.reasons.includes('та же цена'));
+});
