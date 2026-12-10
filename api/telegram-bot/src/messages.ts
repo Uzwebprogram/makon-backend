@@ -14,6 +14,7 @@ export const T = {
   viewAll: { uz: 'Ko‘rish ({n})', ru: 'Смотреть ({n})', en: 'View ({n})' } as L,
   openListing: { uz: 'Makonda ochish', ru: 'Открыть в Makon', en: 'Open in Makon' } as L,
   moreInApp: { uz: 'Yana {n} ta kvartira ilovada', ru: 'Ещё {n} в приложении', en: '{n} more in the app' } as L,
+  openOffers: { uz: 'Takliflar', ru: 'Предложения', en: 'Offers' } as L,
   openRadar: { uz: 'Radarni ochish', ru: 'Открыть Радар', en: 'Open Radar' } as L,
   gone: { uz: 'Bu tanlov eskirgan. Yangi kvartiralar ilovada.', ru: 'Эта подборка устарела. Свежие квартиры в приложении.', en: 'This selection has expired. Fresh flats are in the app.' } as L,
   owner: { uz: 'Egasidan', ru: 'От хозяина', en: 'From the owner' } as L,
@@ -94,7 +95,7 @@ const usd = (n: number) => '$' + n.toLocaleString('en-US').replace(/,/g, ' ');
  * The short selling text under the digest album. Several wordings so the hourly post does not read the same
  * every time; the variant is picked from the digest id, so a retry sends the same text.
  */
-export function digestText(lang: Lang, cards: Card[], total: number, seed: string): string {
+export function digestText(lang: Lang, cards: Card[], total: number, seed: string, offers = 0): string {
   const prices = cards.map(c => c.price_usd).filter(p => p > 0);
   const from = prices.length ? Math.min(...prices) : null;
   const below = cards.filter(c => (c.market?.delta_pct ?? 0) <= -10).length;
@@ -111,6 +112,7 @@ export function digestText(lang: Lang, cards: Card[], total: number, seed: strin
     if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
     if (from) lines.push(`💵 от ${usd(from)} в месяц`);
     if (below) lines.push(`📉 ${below} ${plural(below, 'квартира', 'квартиры', 'квартир')} ниже рыночной цены`);
+    if (offers) lines.push(`✅ ${offers} ${plural(offers, 'лучшая уже ждёт', 'лучшие уже ждут', 'лучших уже ждут')} вас в «Предложениях»: нажмите «Интересно», и контакт откроется`);
     lines.push('', pick(['Хорошие варианты уходят за пару часов: посмотрите первыми.', 'Смотрите сейчас, пока хозяева не нашли жильцов.', 'Без дублей и с честной ценой рынка.']));
     return lines.join('\n');
   }
@@ -119,6 +121,7 @@ export function digestText(lang: Lang, cards: Card[], total: number, seed: strin
     if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
     if (from) lines.push(`💵 oyiga ${usd(from)} dan`);
     if (below) lines.push(`📉 ${below} tasi bozor narxidan arzon`);
+    if (offers) lines.push(`✅ ${offers} tasi «Takliflar»da: «Qiziq» tugmasini bosing, kontakt ochiladi`);
     lines.push('', 'Yaxshi variantlar tez ketadi: birinchi bo‘lib ko‘ring.');
     return lines.join('\n');
   }
@@ -126,6 +129,7 @@ export function digestText(lang: Lang, cards: Card[], total: number, seed: strin
   if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
   if (from) lines.push(`💵 from ${usd(from)} per month`);
   if (below) lines.push(`📉 ${below} below the market price`);
+  if (offers) lines.push(`✅ ${offers} of them are in Offers: tap «Interested» to open the contact`);
   lines.push('', 'Good flats go fast: be the first to look.');
   return lines.join('\n');
 }
