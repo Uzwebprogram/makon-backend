@@ -71,5 +71,26 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(mask_phones("+998 90 123 45 67"), "+998 90 *** 45 67")
 
 
+    def test_uzbek_cyrillic_post(self):
+        x = extract("🚩 Чилонзор туманида #квартира #ижарага берилади\nⓂ️ #2хона, 6-қават, 7 қаватли уй\n"
+                    "💰 Нархи: 500$\n📞 Тел: +998338404344", D, "@arenda_ijara_domlar")
+        self.assertEqual((x.rooms, x.price_usd, x.floor, x.floors, x.district_id), (2, 500, 6, 7, 2))
+        y = extract("🚩 Чилонзор тумани #квартира #ижарага берилади\nⓂ️ #3хона\n💰 Нархи: 1.000.000 Сўм, коммунал ичида", D)
+        self.assertEqual((y.rooms, y.price_usd), (3, 80))
+        self.assertEqual(extract("#участка #ижарага берилади Ⓜ️ #13хона, 3 қаватли уй 💰 Нархи: 1.000.000 Сўм", D).reason, "no_rooms")
+
+    def test_labelled_russian_form(self):
+        x = extract("Местонахождение: Мирзо-Улугбекский район, массив ЯлангачКоличество комнат: 2Общая площадь: 45"
+                    "Этаж: 2Этажность: 4Цена: 550 + коммунальные платежи (залог 250)Номер: 909817273 Сдается", D, "@arentash")
+        self.assertEqual((x.rooms, x.price_usd, x.floor, x.floors, x.district_id), (2, 550, 2, 4, 5))
+        y = extract("метро Космонавты Количество комнат: евро 2Общая площадь: 65Этаж: 2Этажность: 4Цена: 12 млн (1000) #риелтор Услуга 50%", D)
+        self.assertEqual((y.rooms, y.price_usd, y.owner_kind), (2, 945, "realtor"))
+
+    def test_som_ming_and_dollar_emoji(self):
+        self.assertEqual(extract("Talaba qizlarga Manzil: Chilonzor tumani Narxi: 1 000 000 somXonalar soni: 3 Sharoitlari bor", D).rooms, 3)
+        self.assertEqual(extract("Arzon kvartira qizlarga Chilonzor 900mingdan 1xona bor Tel 90-105-76-76", D).price_usd, 70)
+        self.assertEqual(extract("МЕТРО ЧИЛАНЗАР 2 ХОНА 2/7/9 ремонт Для семьи 500 💲 услуги", D).price_usd, 500)
+
+
 if __name__ == "__main__":
     unittest.main()
