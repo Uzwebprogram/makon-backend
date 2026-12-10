@@ -129,7 +129,7 @@ services:
     <<: *node
     build: { context: ./api, args: { SERVICE: operations } }
     depends_on: { operations-migrate: { condition: service_completed_successfully } }
-    environment: { <<: *internal, PORT: "3400", PGHOST: postgres, PGDATABASE: operations, PGUSER: operations_app, PGPASSWORD: "${OPERATIONS_APP_PASSWORD}" }
+    environment: { <<: *internal, PORT: "3400", PGHOST: postgres, PGDATABASE: operations, PGUSER: operations_app, PGPASSWORD: "${OPERATIONS_APP_PASSWORD}", ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}" }
   telegram-bot:
     <<: *node
     build: { context: ./api, args: { SERVICE: telegram-bot } }

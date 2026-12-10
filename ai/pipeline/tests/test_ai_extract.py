@@ -78,6 +78,22 @@ class AiExtractTest(unittest.TestCase):
             ai_extract._day = ""
             self.assertEqual([ai_extract._take_call() for _ in range(3)], [True, True, False])
 
+    def test_same_post_in_other_channels_has_one_cache_key(self):
+        a = ai_extract.cache_key("2 xonali  kvartira, Yunusobod. 500$  Tel: +998 90 123-45-67")
+        b = ai_extract.cache_key("2 XONALI kvartira Yunusobod 500$ tel +998901112233")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, ai_extract.cache_key("3 xonali kvartira Yunusobod 500$"))
+
+    def test_cached_answer_is_reused_without_a_call(self):
+        with mock.patch.object(ai_extract, "_gate", return_value=(ANSWER, True)), mock.patch.object(ai_extract, "_get_client") as client:
+            self.assertEqual(ai_extract.ask_claude("post", D), ANSWER)
+            client.assert_not_called()
+
+    def test_budget_reached_means_no_call(self):
+        with mock.patch.object(ai_extract, "_gate", return_value=(None, False)), mock.patch.object(ai_extract, "_get_client") as client:
+            self.assertIsNone(ai_extract.ask_claude("post", D))
+            client.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

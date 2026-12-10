@@ -5,11 +5,18 @@ without a district. Cheap model, low effort, a daily call limit; any failure ret
 
 Env: ANTHROPIC_API_KEY (no key: AI off), AI_EXTRACT=off to switch it off, AI_EXTRACT_MODEL (default claude-haiku-5-5),
 AI_DAILY_LIMIT (calls per UTC day and process, default 2000).
+
+Cost controls: the answer for a post is cached in Operations by normalised text (a post reposted in ten channels is
+paid for once), every call is written to the shared AI ledger (admin page «AI»: tokens and $ per day), the daily
+dollar budget from the «ai» settings is respected, and the static instructions + district list are prompt-cached.
+If Operations does not answer, extraction still works with the local daily limit.
 """
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import re
 import logging
 import os
 import threading
@@ -105,21 +112,67 @@ def _district_list(districts: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def cache_key(text: str) -> str:
+    """Same post text = same key: case, spacing, punctuation and phone numbers do not matter."""
+    t = text.lower().replace("ё", "е")
+    t = re.sub(r"\+?\d[\d\s()-]{7,}\d", "#", t)
+    t = re.sub(r"[^\w$#]+", " ", t).strip()
+    return hashlib.sha256(f"{PROMPT_VERSION}\x01{t}".encode()).hexdigest()[:40]
+
+
+def _gate(key: str) -> tuple[dict | None, bool]:
+    """(cached answer, allowed). Operations down: no cache, allowed (the local daily limit still applies)."""
+    from . import clients
+
+    try:
+        res = clients.call(clients.OPERATIONS_URL, "/internal/v1/ai/gate", {"feature": "extract", "key": key}, timeout=3)
+        hit = res.get("hit")
+        return (hit if isinstance(hit, dict) else None), bool(res.get("allowed", True))
+    except Exception:  # noqa: BLE001 - the ledger must never stop extraction
+        return None, True
+
+
+def _record(key: str, usage, data: dict | None) -> None:
+    from . import clients
+
+    body = {
+        "feature": "extract", "model": MODEL,
+        "usage": {k: getattr(usage, k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")},
+    }
+    if data is not None:
+        body.update({"key": key, "value": data, "ttl_seconds": 30 * 86400})
+    try:
+        clients.call(clients.OPERATIONS_URL, "/internal/v1/ai/record", body, timeout=3)
+    except Exception:  # noqa: BLE001
+        log.debug("AI usage not recorded")
+
+
 def ask_claude(text: str, districts: list[dict]) -> dict | None:
-    """One Messages API call; the parsed JSON, or None on any failure."""
+    """One Messages API call (or a cached answer for the same text); the parsed JSON, or None on any failure."""
     global _disabled_reason
-    if not enabled() or not _take_call():
+    if not enabled():
+        return None
+    key = cache_key(text)
+    hit, allowed = _gate(key)
+    if hit is not None:
+        log.info("claude extract: cached answer reused")
+        return hit
+    if not allowed:
+        log.info("claude extract: daily AI budget reached, using rules")
+        return None
+    if not _take_call():
         return None
     try:
         import anthropic
 
         client = _get_client()
+        # the instructions and the district list are the same for every post: prompt-cached (cache reads cost 0.1x)
         resp = client.messages.create(
             model=MODEL,
             max_tokens=1024,
-            system=SYSTEM,
+            system=[{"type": "text", "text": f"{SYSTEM}\n\nDistricts (id: names):\n{_district_list(districts)}", "cache_control": {"type": "ephemeral"}}],
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
-            messages=[{"role": "user", "content": f"Districts:\n{_district_list(districts)}\n\nPost:\n{text[:4000]}"}],
+            messages=[{"role": "user", "content": f"Post:\n{text[:4000]}"}],
         )
     except anthropic.AuthenticationError:
         _disabled_reason = "auth"
@@ -150,16 +203,21 @@ def ask_claude(text: str, districts: list[dict]) -> dict | None:
         log.error("anthropic package not installed, AI extraction off")
         return None
     if resp.stop_reason != "end_turn":
+        _record(key, resp.usage, None)
         log.warning("Claude API stop_reason=%s, using rules", resp.stop_reason)
         return None
     raw = next((b.text for b in resp.content if b.type == "text"), "")
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
+        _record(key, resp.usage, None)
         log.warning("Claude API returned invalid JSON")
         return None
-    log.info("claude extract ok model=%s in=%s out=%s", MODEL, resp.usage.input_tokens, resp.usage.output_tokens)
-    return data if isinstance(data, dict) else None
+    data = data if isinstance(data, dict) else None
+    _record(key, resp.usage, data)
+    log.info("claude extract ok model=%s in=%s cached_in=%s out=%s", MODEL, resp.usage.input_tokens,
+             getattr(resp.usage, "cache_read_input_tokens", 0), resp.usage.output_tokens)
+    return data
 
 
 def _int(v, lo: int, hi: int) -> int | None:

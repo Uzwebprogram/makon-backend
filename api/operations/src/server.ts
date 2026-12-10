@@ -5,6 +5,7 @@ import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Ro
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { idParam, int, oneOf, only, qOne, qStr, reqStr, str } from '../../lib/valid.ts';
+import { registerAi } from './ai/routes.ts';
 import { registerParsers } from './parsers.ts';
 import { checkSetting } from './settings.ts';
 
@@ -17,7 +18,8 @@ const pool = new pg.Pool({ connectionTimeoutMillis: 4000, max: 10 });
 const INTERNAL_TOKEN = required('INTERNAL_TOKEN');
 const ACCOUNTS_URL = optional('ACCOUNTS_URL').replace(/\/+$/, '');
 const BOT_URL = optional('TELEGRAM_BOT_URL').replace(/\/+$/, '');
-const SETTING_KEYS = ['market', 'quota', 'radar', 'privacy'] as const;
+const LISTINGS_URL = optional('LISTINGS_URL').replace(/\/+$/, '');
+const SETTING_KEYS = ['market', 'quota', 'radar', 'privacy', 'ai'] as const;
 const r = new Router();
 
 // ---- sources --------------------------------------------------------------------------------
@@ -246,6 +248,8 @@ r.get('/v1/admin/export/pipeline-runs.csv', async c => {
 
 r.get('/v1/admin/audit/operations', auditList(pool, S));
 registerParsers(r, pool);
+const ai = registerAi(r, pool, { listingsUrl: LISTINGS_URL, token: INTERNAL_TOKEN });
+const aiCleanup = setInterval(() => { ai.cleanup().catch(() => {}); }, 3600_000);
 
 // ---- internal (pipeline) --------------------------------------------------------------------
 /** {reason: count} from the pipeline: short keys, small counts, at most 20 reasons. */
@@ -283,4 +287,4 @@ r.get('/internal/v1/content/:key', async c => {
 });
 
 const server = serve({ port: integer('PORT', 3400, 1, 65535), router: r, internalToken: INTERNAL_TOKEN, ready: () => pool.query('SELECT 1') });
-onShutdown(server, () => pool.end());
+onShutdown(server, () => { clearInterval(aiCleanup); return pool.end(); });
