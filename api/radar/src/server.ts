@@ -7,7 +7,7 @@ import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { enqueue, firstTime, startDispatcher } from '../../lib/outbox.ts';
 import { bool, date, int, intList, oneOf, only, qOne, str, uuidParam } from '../../lib/valid.ts';
-import { parseQuiet, startDigest } from './digest.ts';
+import { AUTO, parseQuiet, startDigest } from './digest.ts';
 import { matchListing, type ListingSnapshot } from './matching.ts';
 
 /**
@@ -362,8 +362,35 @@ r.get('/v1/admin/radar/stats', async c => {
       (SELECT count(*) FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at IS NULL)::int AS pending,
       (SELECT count(*) FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at IS NULL AND attempts >= 3)::int AS failing`)).rows[0];
   const offersByStatus = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.offer GROUP BY 1`)).rows.map(x => [x.status, x.n]));
+  // Robot («Подбор Makon») apart from people (owners, realtors, agents)
+  const bySource = { makon: { total: 0, total_24h: 0, by_status: {} as Record<string, number> }, people: { total: 0, total_24h: 0, by_status: {} as Record<string, number> } };
+  for (const x of (await pool.query(`SELECT CASE WHEN from_kind = 'makon' THEN 'makon' ELSE 'people' END AS src, status, count(*)::int AS n,
+      count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS n24 FROM radar.offer GROUP BY 1, 2`)).rows) {
+    const b = bySource[x.src as 'makon' | 'people'];
+    b.by_status[x.status] = x.n; b.total += x.n; b.total_24h += x.n24;
+  }
+  const now5 = new Date(Date.now() + 5 * 3600_000);
+  const nextRun = new Date(Date.UTC(now5.getUTCFullYear(), now5.getUTCMonth(), now5.getUTCDate(), now5.getUTCHours() + 1) - 5 * 3600_000).toISOString();
   const demand = (await pool.query(`SELECT d AS district_id, count(*)::int AS requests FROM radar.request, unnest(district_ids) AS d WHERE status = 'active' GROUP BY d ORDER BY requests DESC`)).rows;
-  return ok({ ...t, offers_by_status: offersByStatus, demand_by_district: demand, quota: QUOTA });
+  return ok({ ...t, offers_by_status: offersByStatus, offers_by_source: bySource, auto: { ...AUTO, next_run_at: nextRun }, demand_by_district: demand, quota: QUOTA });
+});
+// Recent offers, robot or people, with the request they answer (admin «Радар» → «Последние предложения»)
+r.get('/v1/admin/radar/offers', async c => {
+  staff(c.who, ['MARKETER', 'SUPPORT', 'ANALYST', 'MODERATOR']);
+  const source = qOne(c.query, 'source', ['makon', 'people'] as const) ?? 'makon';
+  const { limit, offset } = paging(c.query);
+  const rows = (await pool.query(`SELECT o.id, o.request_id, o.from_kind, o.from_account_id, o.listing_id, o.listing_snapshot, o.message, o.status, o.score, o.created_at, o.updated_at,
+      r.account_id AS client_id, r.district_ids, r.rooms, r.price_min, r.price_max, r.raw_text
+    FROM radar.offer o JOIN radar.request r ON r.id = o.request_id
+    WHERE (o.from_kind = 'makon') = ($1 = 'makon') ORDER BY o.created_at DESC LIMIT $2 OFFSET $3`, [source, limit + 1, offset])).rows;
+  const people = await lookupAccounts([...rows.map(o => o.client_id), ...rows.map(o => o.from_account_id).filter(Boolean)]);
+  const name = (id: string | null) => { const p = id ? people.get(id) : null; return p ? [p.first_name, p.last_name].filter(Boolean).join(' ') || (p.username ? '@' + p.username : null) : null; };
+  return ok(page(rows.map(o => ({
+    id: o.id, request_id: o.request_id, from_kind: o.from_kind, from_name: o.from_kind === 'makon' ? 'Подбор Makon' : name(o.from_account_id),
+    client_id: o.client_id, client_name: name(o.client_id), listing_id: o.listing_id === null ? null : Number(o.listing_id), listing: o.listing_snapshot,
+    message: o.message, status: o.status, score: o.score, created_at: o.created_at, updated_at: o.updated_at,
+    request: { district_ids: o.district_ids, rooms: o.rooms, price_min: o.price_min, price_max: o.price_max, raw_text: o.raw_text },
+  })), limit, offset));
 });
 r.get('/v1/admin/analytics/radar', async c => {
   staff(c.who, ['ANALYST', 'MARKETER', 'FINANCE']);
