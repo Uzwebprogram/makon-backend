@@ -1,7 +1,9 @@
 import pg from 'pg';
-import { integer, required } from '../../lib/env.ts';
+import { integer, optional, required } from '../../lib/env.ts';
 import { Fail } from '../../lib/errors.ts';
 import { audit, auditList, csv, days, customer, ok, onShutdown, page, paging, Router, serve, staff, tx } from '../../lib/http.ts';
+import { callService } from '../../lib/internal.ts';
+import { log } from '../../lib/log.ts';
 import { idParam, int, oneOf, only, qOne, qStr, reqStr, str } from '../../lib/valid.ts';
 import { registerParsers } from './parsers.ts';
 import { checkSetting } from './settings.ts';
@@ -12,6 +14,9 @@ import { checkSetting } from './settings.ts';
  */
 const S = 'operations';
 const pool = new pg.Pool({ connectionTimeoutMillis: 4000, max: 10 });
+const INTERNAL_TOKEN = required('INTERNAL_TOKEN');
+const ACCOUNTS_URL = optional('ACCOUNTS_URL').replace(/\/+$/, '');
+const BOT_URL = optional('TELEGRAM_BOT_URL').replace(/\/+$/, '');
 const SETTING_KEYS = ['market', 'quota', 'radar', 'privacy'] as const;
 const r = new Router();
 
@@ -178,9 +183,26 @@ r.post('/v1/admin/tickets/:id/reply', async c => {
     if (!u.rowCount) throw new Fail('NOT_FOUND');
     await db.query(`INSERT INTO operations.ticket_message (ticket_id, author, author_id, body) VALUES ($1, 'staff', $2, $3)`, [id, c.who.staffId, body]);
     await audit(db, S, c, 'ticket.reply', 'ticket', id, { close: b.close === true });
-    return ok({ id });
-  });
+    return id;
+  }).then(async () => ok({ id, delivered: await deliverReply(id, body) }));
 });
+
+/** The client gets the answer in Telegram. The reply stays saved even when the bot is down: delivered says whether it went out. */
+async function deliverReply(ticketId: number, body: string): Promise<boolean> {
+  try {
+    const t = (await pool.query(`SELECT account_id, subject FROM operations.ticket WHERE id = $1`, [ticketId])).rows[0];
+    if (!t || !ACCOUNTS_URL || !BOT_URL) return false;
+    const acc = await callService<{ telegram_id: number; lang: string }>(ACCOUNTS_URL, `/internal/v1/accounts/${t.account_id}`, { token: INTERNAL_TOKEN });
+    const head = { uz: 'Qo‘llab-quvvatlash javobi', ru: 'Ответ поддержки', en: 'Support reply' }[acc.lang as 'uz' | 'ru' | 'en'] ?? 'Ответ поддержки';
+    const res = await callService<{ status: string }>(BOT_URL, '/internal/v1/broadcast', {
+      token: INTERNAL_TOKEN, body: { telegram_id: acc.telegram_id, text: `${head} · «${t.subject}»\n\n${body}`.slice(0, 4000) },
+    });
+    return res.status === 'sent';
+  } catch (err) {
+    log('warn', 'ticket reply not delivered', { ticket: ticketId, error: String(err) });
+    return false;
+  }
+}
 r.patch('/v1/admin/tickets/:id', async c => {
   staff(c.who, ['SUPPORT']);
   const id = idParam(c.params.id);
@@ -260,5 +282,5 @@ r.get('/internal/v1/content/:key', async c => {
   return ok({ items: rows });
 });
 
-const server = serve({ port: integer('PORT', 3400, 1, 65535), router: r, internalToken: required('INTERNAL_TOKEN'), ready: () => pool.query('SELECT 1') });
+const server = serve({ port: integer('PORT', 3400, 1, 65535), router: r, internalToken: INTERNAL_TOKEN, ready: () => pool.query('SELECT 1') });
 onShutdown(server, () => pool.end());

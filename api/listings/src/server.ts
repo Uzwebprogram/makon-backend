@@ -1,3 +1,4 @@
+import { SOURCES } from '../../lib/sources.ts';
 import pg from 'pg';
 import { integer, required, url } from '../../lib/env.ts';
 import { clientPhoto } from '../../lib/imgtoken.ts';
@@ -246,7 +247,7 @@ r.get('/v1/admin/listings', async c => {
   const moderation = qOne(c.query, 'moderation', ['pending', 'approved', 'rejected'] as const);
   if (moderation) add('l.moderation = $?', moderation);
   if (c.query.get('own') === '1') where.push('l.author_id IS NOT NULL');
-  const source = qOne(c.query, 'source', ['telegram', 'olx', 'joymee', 'johny'] as const);
+  const source = qOne(c.query, 'source', SOURCES);
   if (source) add('EXISTS (SELECT 1 FROM listings.post p WHERE p.listing_id = l.id AND p.source = $?)', source);
   const totalArgs = [...args];
   args.push(limit + 1, offset);
@@ -294,8 +295,11 @@ r.patch('/v1/admin/listings/:id', async c => {
   const keys = Object.keys(set);
   if (!keys.length) throw new Fail('VALIDATION_ERROR', { field: 'body', reason: 'empty' });
   return tx(pool, async db => {
-    const before = (await db.query(`SELECT ${keys.join(', ')} FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+    const before = (await db.query(`SELECT ${keys.join(', ')}, floor AS _floor, floors AS _floors FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
     if (!before) throw new Fail('NOT_FOUND');
+    const floor = 'floor' in set ? set.floor : before._floor, floors = 'floors' in set ? set.floors : before._floors;
+    if (floor !== null && floors !== null && Number(floor) > Number(floors)) throw new Fail('VALIDATION_ERROR', { field: 'floor', reason: 'above_floors' });
+    delete before._floor; delete before._floors;
     await db.query(`UPDATE listings.listing SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [id, ...keys.map(k => set[k])]);
     await recompute(db, id);
     if ('owner_kind' in set) await assignAgents(db, [id]);
@@ -311,8 +315,11 @@ const hide = (hidden: boolean) => async (c: Ctx) => {
   if (hidden) only(b, ['reason']);
   const reason = hidden ? reqStr(b, 'reason', { max: 300 }) : null;
   return tx(pool, async db => {
-    const u = await db.query(`UPDATE listings.listing SET status = $2, hidden_reason = $3, updated_at = now() WHERE id = $1 AND status <> 'archived' RETURNING id`, [id, hidden ? 'hidden' : 'active', reason]);
-    if (!u.rowCount) throw new Fail('NOT_FOUND');
+    const cur = (await db.query(`SELECT status, moderation FROM listings.listing WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+    if (!cur || cur.status === 'archived') throw new Fail('NOT_FOUND');
+    // an own listing goes to the feed only through moderation («Одобрить»), never by «Вернуть в ленту»
+    if (!hidden && cur.moderation && cur.moderation !== 'approved') throw new Fail('CONFLICT', { field: 'moderation', reason: cur.moderation });
+    await db.query(`UPDATE listings.listing SET status = $2, hidden_reason = $3, updated_at = now() WHERE id = $1`, [id, hidden ? 'hidden' : 'active', reason]);
     await audit(db, S, c, hidden ? 'listing.hide' : 'listing.unhide', 'listing', id, { reason });
     return ok({ id, status: hidden ? 'hidden' : 'active' });
   });
@@ -516,7 +523,6 @@ registerMine(r, pool, { card, accountsUrl, internalToken });
 r.get('/v1/admin/audit/listings', auditList(pool, S));
 
 // ---- internal -------------------------------------------------------------------------------
-const SOURCES = ['telegram', 'olx', 'joymee', 'johny'] as const;
 r.post('/internal/v1/ingest', async c => {
   const b = await c.json();
   const x: IngestInput = {

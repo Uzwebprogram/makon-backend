@@ -164,7 +164,7 @@ r.get('/v1/admin/clients', async c => {
   const full = c.who.roles.includes('ADMIN') || c.who.roles.some(x => SUPPORT.includes(x));
   const cols = full ? ACCOUNT_COLS : 'a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.kind, a.status';
   const { limit, offset } = paging(c.query);
-  const q = qStr(c.query, 'q');
+  const q = qStr(c.query, 'q')?.replace(/^@/, '') || undefined; // "@username" as typed in the search box
   const status = qOne(c.query, 'status', ['active', 'blocked'] as const);
   const kind = qOne(c.query, 'kind', ['client', 'owner', 'realtor'] as const);
   const rows = (await pool.query(

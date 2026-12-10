@@ -1,3 +1,4 @@
+import type { Source } from '../../lib/sources.ts';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { enqueue } from '../../lib/outbox.ts';
@@ -19,7 +20,7 @@ export type IngestInput = {
   district_id: number | null; landmark: string | null; owner_kind: 'owner' | 'realtor' | 'unknown';
   commission_pct: number | null; phone: string | null; telegram: string | null; description: string;
   /** Where the post came from: a Telegram channel or a site parser (channel then holds the site host). */
-  source?: 'telegram' | 'olx' | 'joymee' | 'johny'; url?: string | null; lat?: number | null; lng?: number | null; deal?: 'rent' | 'sale';
+  source?: Source; url?: string | null; lat?: number | null; lng?: number | null; deal?: 'rent' | 'sale';
 };
 
 export const phoneHash = (phone: string | null) => {
