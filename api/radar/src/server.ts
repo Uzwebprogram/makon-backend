@@ -453,7 +453,7 @@ const stopOutbox = startDispatcher(pool, S, async ev => {
   if (ev.topic === 'notify.match') return; // older single-match events: matches now go out in the hourly digest
   const p = ev.payload as Record<string, any>;
   const acc = await callService<{ telegram_id: number; lang: string; notify_mode: string; status: string }>(accountsUrl, `/internal/v1/accounts/${p.account_id}`, { token: internalToken });
-  if (acc.status !== 'active' || acc.notify_mode === 'off') return;
+  if (acc.status !== 'active' || acc.notify_mode === 'off') { log('info', 'notification skipped', { topic: ev.topic, account_id: p.account_id, status: acc.status, notify_mode: acc.notify_mode }); return; }
   await callService(botUrl, '/internal/v1/send', { token: internalToken, timeoutMs: 60_000, body: { event_id: ev.id, telegram_id: acc.telegram_id, lang: acc.lang, kind: ev.topic.slice(7), data: p } });
 });
 

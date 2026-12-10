@@ -232,7 +232,10 @@ r.post('/internal/v1/send', async c => {
   const kind = oneOf(b, 'kind', ['match', 'offer', 'offer_accepted', 'digest'] as const)!;
   const data = (b.data ?? {}) as Record<string, any>;
   if (kind === 'digest' && Array.isArray(data.listings) && typeof data.digest_id === 'string') {
-    await sendDigest(chatId, lang, { digest_id: data.digest_id, count: Number(data.count) || data.listings.length, offers: Number(data.offers) || 0, listings: data.listings }, eventId);
+    const res = await sendDigest(chatId, lang, { digest_id: data.digest_id, count: Number(data.count) || data.listings.length, offers: Number(data.offers) || 0, listings: data.listings }, eventId);
+    // one line per hourly post, so "the post did not come" can be checked in the logs
+    log(res === 'blocked' ? 'warn' : 'info', res === 'blocked' ? 'digest not delivered: user blocked the bot' : 'digest sent',
+      { account_id: data.account_id ?? null, digest_id: data.digest_id, listings: data.listings.length, offers: Number(data.offers) || 0 });
   } else {
     const m = compose(kind, lang, data);
     await tg('sendMessage', { chat_id: chatId, text: m.text, reply_markup: appButton(lang, m.path, T.look[lang]), disable_web_page_preview: true });
