@@ -28,6 +28,8 @@ const S = 'listings';
 const pool = new pg.Pool({ connectionTimeoutMillis: 4000, max: 20 });
 const internalToken = required('INTERNAL_TOKEN');
 const radarUrl = url('RADAR_URL', '');
+const operationsUrl = url('OPERATIONS_URL', '');
+type AiFilters = { district_ids: number[]; rooms: number[]; price_min: number | null; price_max: number | null; owners_only: boolean; household: 'family' | 'single' | 'couple' | 'students' | null; move_in: string | null; wishes: string | null };
 const accountsUrl = url('ACCOUNTS_URL', '');
 const MOD = ['MODERATOR'];
 const MOD_SUPPORT = ['MODERATOR', 'SUPPORT'];
@@ -222,6 +224,27 @@ r.post('/v1/search/parse', async c => {
   const text = reqStr(b, 'text', { max: 300 });
   const ds = await districts();
   const parsed = parseQuery(text, ds as District[]);
+  // Rules first; Claude reads the request only when the rules missed a main field (district, rooms or budget)
+  // in a text long enough to say more. It only fills what the rules left empty.
+  let engine = 'rules-v1';
+  let wishes: string | null = null;
+  const missing = !parsed.district_ids?.length || !parsed.rooms?.length || (!parsed.price_max && !parsed.price_min);
+  if (missing && text.trim().split(/\s+/).length >= 3 && operationsUrl) {
+    try {
+      const ai = (await callService<{ filters: AiFilters | null }>(operationsUrl, '/internal/v1/ai/parse', { token: internalToken, body: { text }, timeoutMs: 12_000 })).filters;
+      if (ai) {
+        engine = 'rules-v1+ai';
+        if (!parsed.district_ids?.length && ai.district_ids.length) parsed.district_ids = ai.district_ids;
+        if (!parsed.rooms?.length && ai.rooms.length) parsed.rooms = ai.rooms;
+        if (!parsed.price_max && !parsed.price_min) { parsed.price_max = ai.price_max ?? undefined; parsed.price_min = ai.price_min ?? undefined; }
+        if (!parsed.owners_only && ai.owners_only) parsed.owners_only = true;
+        if (!parsed.household && ai.household) parsed.household = ai.household;
+        if (!parsed.move_in && ai.move_in) parsed.move_in = ai.move_in;
+        wishes = ai.wishes;
+      }
+    } catch (err) { log('warn', 'AI search parse failed, rules only', { error: String(err) }); }
+  }
+  for (const k of ['price_min', 'price_max'] as const) if (parsed[k] === undefined) delete parsed[k];
   const chips: string[] = [];
   for (const id of parsed.district_ids ?? []) chips.push(dname(ds.find(d => d.id === id), c.lang));
   if (parsed.rooms) chips.push(parsed.rooms.join('–') + { uz: ' xonali', ru: ' комн.', en: ' rooms' }[c.lang]);
@@ -230,7 +253,8 @@ r.post('/v1/search/parse', async c => {
   if (parsed.owners_only) chips.push({ uz: 'Faqat egasidan', ru: 'Только хозяева', en: 'Owners only' }[c.lang]);
   if (parsed.household) chips.push({ family: { uz: 'Oila', ru: 'Семья', en: 'Family' }, single: { uz: 'Yolg‘iz', ru: 'Один', en: 'Single' }, couple: { uz: 'Juftlik', ru: 'Пара', en: 'Couple' }, students: { uz: 'Talabalar', ru: 'Студенты', en: 'Students' } }[parsed.household][c.lang]);
   if (parsed.move_in) chips.push(parsed.move_in.slice(8) + '.' + parsed.move_in.slice(5, 7));
-  return ok({ filters: parsed, chips, engine: 'rules-v1' });
+  if (wishes) chips.push(wishes);
+  return ok({ filters: parsed, chips, engine, wishes });
 });
 
 r.get('/v1/me/favorites', async c => {
@@ -608,6 +632,25 @@ r.post('/internal/v1/listings/lookup', async c => {
     ...await card(x, c.lang, new Set()),
     ...(withText ? { description: maskContacts(x.description ?? null), collected: x.collected } : {}),
   }))) });
+});
+
+// AI advisor: typical monthly rent per district and room count (active rentals seen in 60 days, no room shares,
+// no listings held as suspicious). The same pool as «Обычная цена».
+r.post('/internal/v1/market/summary', async c => {
+  const b = await c.json();
+  const rooms = intList(b, 'rooms', { min: 1, max: 10, maxItems: 10, optional: true }) ?? [];
+  const ids = intList(b, 'district_ids', { min: 1, max: 1000, maxItems: 50, optional: true }) ?? [];
+  const rows = (await pool.query(`SELECT l.district_id, least(l.rooms, 4) AS rooms, count(*)::int AS listings,
+      round(percentile_cont(0.5) WITHIN GROUP (ORDER BY l.price_usd))::int AS median_usd,
+      round(percentile_cont(0.25) WITHIN GROUP (ORDER BY l.price_usd))::int AS p25_usd,
+      round(percentile_cont(0.75) WITHIN GROUP (ORDER BY l.price_usd))::int AS p75_usd
+    FROM listings.listing l
+    WHERE l.status = 'active' AND l.deal = 'rent' AND NOT l.shared AND NOT l.suspicious AND l.district_id IS NOT NULL
+      AND l.last_seen_at > now() - interval '60 days'
+      AND (cardinality($1::int[]) = 0 OR least(l.rooms, 4) = ANY($1::int[])) AND (cardinality($2::int[]) = 0 OR l.district_id = ANY($2::int[]))
+    GROUP BY 1, 2 HAVING count(*) >= 3 ORDER BY 1, 2 LIMIT 200`, [rooms.map(n => Math.min(n, 4)), ids])).rows;
+  const ds = await districts();
+  return ok({ items: rows.map(x => ({ ...x, district: dname(ds.find(d => d.id === x.district_id), c.lang) })) });
 });
 
 // Radar backfill: flats already in the feed that fit a new (or edited) Radar, newest first. Same shape as

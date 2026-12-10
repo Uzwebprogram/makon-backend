@@ -26,6 +26,7 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/admin\/(analytics\/radar|export\/requests\.csv)$/, upstream: 'radar', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(analytics\/pipeline|export\/pipeline-runs\.csv)$/, upstream: 'operations', auth: 'staff' },
   { prefix: /^\/v1\/admin\/ai\/extract$/, upstream: 'pipeline', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/ai\/usage$/, upstream: 'operations', auth: 'staff' },
   // Listings
   { prefix: /^\/v1\/(listings|districts|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'optional' },
   { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
@@ -43,6 +44,8 @@ export const ROUTES: Route[] = [
   // Operations
   { prefix: /^\/v1\/content\/[a-z0-9_.]+$/, upstream: 'operations', auth: 'none' },
   { prefix: /^\/v1\/me\/tickets$/, upstream: 'operations', auth: 'client' },
+  // AI advisor (the robot in the mini-app)
+  { prefix: /^\/v1\/me\/ai\/advisor(\/reset)?$/, upstream: 'operations', auth: 'client' },
   { prefix: /^\/v1\/admin\/(sources|pipeline|parsers|settings|content|tickets)(\/|$)/, upstream: 'operations', auth: 'staff' },
   { prefix: /^\/v1\/admin\/audit\/operations$/, upstream: 'operations', auth: 'staff' },
   // Telegram bot webhook (the bot checks Telegram's secret token header)

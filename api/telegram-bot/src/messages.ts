@@ -37,6 +37,11 @@ export const T = {
   agencyJoined: { uz: '{name} taklifni qabul qildi va endi jamoangizda.', ru: '{name} принял(а) приглашение и теперь в вашей команде.', en: '{name} accepted the invitation and is now in your team.' } as L,
   agent: { uz: 'Agent', ru: 'Агент', en: 'An agent' } as L,
   openCabinet: { uz: 'Kabinetni ochish', ru: 'Открыть кабинет', en: 'Open the cabinet' } as L,
+  aiHint: { uz: 'Savolingizni oddiy so‘z bilan yozing, masalan: «Yunusobodda oilaga 2 xonali, 600$ gacha nima bor?» yoki «Chilonzorda 3 xonali uchun 700$ normal narxmi?». Makon maslahatchisi faqat bizdagi e’lonlar va narxlar asosida javob beradi.', ru: 'Напишите вопрос своими словами, например: «Что есть в Юнусабаде для семьи, двушка до 600$?» или «700$ за трёшку в Чиланзаре это нормально?». Консультант Makon отвечает только по нашим объявлениям и ценам.', en: 'Ask in your own words, for example: «What 2-room flats for a family are there in Yunusabad under $600?» or «Is $700 normal for a 3-room flat in Chilanzar?». The Makon advisor answers only from our listings and prices.' } as L,
+  aiNew: { uz: '🔄 Yangi suhbat', ru: '🔄 Новый разговор', en: '🔄 New chat' } as L,
+  aiReset: { uz: 'Yangi suhbat boshlandi. Savolingizni yozing.', ru: 'Начали заново. Напишите ваш вопрос.', en: 'Started over. Write your question.' } as L,
+  aiLeft: { uz: 'Bugun yana {n} ta savol berishingiz mumkin.', ru: 'Сегодня можно задать ещё {n} вопр.', en: '{n} questions left today.' } as L,
+  aiAll: { uz: 'Hammasini ilovada ko‘rish', ru: 'Все варианты в приложении', en: 'See all in the app' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
 };
 

@@ -209,6 +209,39 @@ async function onLoginButton(q: { id: string; from: { id: number; language_code?
   if (q.message?.chat?.id && q.message.message_id) await tg('editMessageText', { chat_id: q.message.chat.id, message_id: q.message.message_id, text }).catch(() => {});
 }
 
+type AdvisorReply = { status: 'ok' | 'limit' | 'off' | 'busy' | 'error'; text: string; remaining: number | null; listings: (Card & { district?: { name?: string } | null })[] };
+const ADVISOR_FAIL: Record<Lang, string> = {
+  uz: 'Hozir javob bera olmadim. Birozdan keyin yozing yoki ilovada qidiring.',
+  ru: 'Сейчас не получилось ответить. Напишите чуть позже или поищите в приложении.',
+  en: 'Could not answer right now. Try later or search in the app.',
+};
+/**
+ * AI advisor in the chat: «typing…», then Claude's answer with one button per flat it named (opens that flat in the
+ * mini-app), «Все варианты в приложении» and «Новый разговор». Over the daily limit or when AI is off, a plain notice.
+ */
+async function advise(chatId: number, userId: number, lang: Lang, text: string): Promise<void> {
+  await tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+  // Telegram shows «typing» for ~5 s; keep it on while Claude works
+  const typing = setInterval(() => { tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {}); }, 4500);
+  let res: AdvisorReply | null = null;
+  try {
+    res = await callService<AdvisorReply>(operationsUrl, '/internal/v1/ai/advisor', { token: internalToken, timeoutMs: 90_000, body: { subject: `tg:${userId}`, lang, text, channel: 'bot' } });
+  } catch (err) {
+    log('warn', 'advisor call failed', { error: String(err) });
+  } finally {
+    clearInterval(typing);
+  }
+  if (!res) { await tg('sendMessage', { chat_id: chatId, text: ADVISOR_FAIL[lang], reply_markup: appButton(lang) }); return; }
+  const rows: unknown[][] = res.listings.slice(0, 5).map(c => [{
+    text: `#${c.id} · ${c.rooms} ${T.rooms[lang]} · $${c.price_usd}${c.district?.name ? ' · ' + c.district.name : ''}`.slice(0, 60),
+    web_app: { url: appUrl(`listing/${c.id}`) },
+  }]);
+  if (res.status === 'ok') rows.push([{ text: T.aiAll[lang], web_app: { url: appUrl() } }], [{ text: T.aiNew[lang], callback_data: 'ai:new' }]);
+  else rows.push([{ text: T.open[lang], web_app: { url: appUrl() } }]);
+  const left = res.status === 'ok' && res.remaining !== null && res.remaining <= 3 ? `\n\n${T.aiLeft[lang].replace('{n}', String(res.remaining))}` : '';
+  await tg('sendMessage', { chat_id: chatId, text: (res.text + left).slice(0, 4000), reply_markup: { inline_keyboard: rows }, disable_web_page_preview: true });
+}
+
 const r = new Router();
 
 // Telegram calls this through the gateway; it proves itself with the secret_token we set in setWebhook.
@@ -228,12 +261,25 @@ r.post('/v1/telegram/webhook', async c => {
     onDigestButton(cb, dg[1] ?? dg[2], dg[3] ? Number(dg[3]) : 0).catch(err => log('warn', 'digest button failed', { error: String(err) }));
     return ok({ ok: true });
   }
-  const msg = update.message as { chat?: { id: number }; text?: string; from?: { language_code?: string } } | undefined;
+  if (cb?.data === 'ai:new') {
+    const lang = langOf(cb.from.language_code);
+    await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${cb.from.id}` } }).catch(() => {});
+    await tg('answerCallbackQuery', { callback_query_id: cb.id, text: T.aiReset[lang] }).catch(() => {});
+    return ok({ ok: true });
+  }
+  const msg = update.message as { chat?: { id: number; type?: string }; text?: string; from?: { id: number; language_code?: string } } | undefined;
   if (msg?.chat?.id && typeof msg.text === 'string') {
     const lang = langOf(msg.from?.language_code);
-    if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: await startText(lang), reply_markup: appButton(lang) });
+    if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${await startText(lang)}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
     else if (msg.text.startsWith('/cabinet') && cabinetUrl) await tg('sendMessage', { chat_id: msg.chat.id, text: T.cabinet[lang], reply_markup: { inline_keyboard: [[{ text: T.openCabinet[lang], web_app: { url: cabinetUrl } }]] } });
-    else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: T.help[lang], reply_markup: appButton(lang) });
+    else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${T.help[lang]}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
+    else if (msg.text.startsWith('/new')) {
+      await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${msg.from?.id ?? msg.chat.id}` } }).catch(() => {});
+      await tg('sendMessage', { chat_id: msg.chat.id, text: T.aiReset[lang] });
+    } else if (!msg.text.startsWith('/') && (msg.chat.type ?? 'private') === 'private' && msg.text.trim().length >= 2) {
+      // a question in plain words: the AI advisor answers in the background (it takes a few seconds)
+      advise(msg.chat.id, msg.from?.id ?? msg.chat.id, lang, msg.text).catch(err => log('warn', 'advisor reply failed', { error: String(err) }));
+    }
   }
   return ok({ ok: true });
 });

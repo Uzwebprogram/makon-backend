@@ -10,6 +10,8 @@ const RULES: Record<string, Record<string, Rule>> = {
   quota: { owner: { int: true, min: 0, max: 1000 }, realtor_paid: { int: true, min: 0, max: 1000 }, realtor_free: { int: true, min: 0, max: 1000 } },
   radar: { max_active_requests: { int: true, min: 1, max: 100 }, digest_hours: { hours: true } },
   privacy: { phone_retention_days: { int: true, min: 1, max: 3650 } },
+  // Claude: on/off switches (1/0), advisor messages per person per day, dollars per UTC day for all AI features together
+  ai: { advisor_on: { int: true, min: 0, max: 1 }, parse_on: { int: true, min: 0, max: 1 }, per_user_daily: { int: true, min: 0, max: 500 }, daily_budget_usd: { min: 0, max: 100 } },
 };
 
 const bad = (field: string, reason: string): never => { throw new Fail('VALIDATION_ERROR', { field, reason }); };
