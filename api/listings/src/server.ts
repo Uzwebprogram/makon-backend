@@ -606,6 +606,29 @@ r.post('/internal/v1/listings/lookup', async c => {
   }))) });
 });
 
+// Radar backfill: flats already in the feed that fit a new (or edited) Radar, newest first. Same shape as
+// listing.created, and only what clients can see (active, not a room share, not waiting for review).
+r.post('/internal/v1/listings/recent', async c => {
+  const b = await c.json();
+  const rooms = intList(b, 'rooms', { min: 1, max: 10, maxItems: 10, optional: true }) ?? [];
+  const districts = intList(b, 'district_ids', { min: 1, max: 1000, maxItems: 50, optional: true }) ?? [];
+  const deal = b.deal === 'sale' ? 'sale' : 'rent';
+  const num = (k: string) => (typeof b[k] === 'number' && Number.isFinite(b[k]) ? b[k] : null);
+  const daysBack = Math.min(Math.max(Number(b.days) || 7, 1), 30);
+  const limit = Math.min(Math.max(Number(b.limit) || 30, 1), 50);
+  const rows = (await pool.query(`SELECT l.id, l.deal, l.rooms, l.area, l.floor, l.price_usd, l.district_id, d.slug AS district, l.owner_kind, l.market_delta_pct, l.photos[1] AS photo
+    FROM listings.listing l LEFT JOIN listings.district d ON d.id = l.district_id
+    WHERE l.status = 'active' AND NOT l.shared AND NOT l.suspicious AND l.price_check IS DISTINCT FROM 'pending' AND l.deal = $1
+      AND l.last_seen_at > now() - make_interval(days => $2)
+      AND (cardinality($3::int[]) = 0 OR l.rooms = ANY($3::int[]) OR (l.rooms >= 3 AND 3 = ANY($3::int[]) AND NOT (4 = ANY($3::int[]))))
+      AND (cardinality($4::int[]) = 0 OR l.district_id = ANY($4::int[]))
+      AND ($5::int IS NULL OR l.price_usd >= $5) AND ($6::int IS NULL OR l.price_usd <= $6)
+      AND (NOT $7 OR l.owner_kind IN ('owner', 'verified'))
+    ORDER BY l.last_seen_at DESC LIMIT $8`,
+    [deal, daysBack, rooms, districts, num('price_min'), num('price_max'), b.owners_only === true, limit])).rows;
+  return ok({ items: rows.map(x => ({ ...x, id: Number(x.id), area: x.area === null ? null : Number(x.area) })) });
+});
+
 const server = serve({ port: integer('PORT', 3200, 1, 65535), router: r, internalToken, ready: () => pool.query('SELECT 1') });
 const stopOutbox = startDispatcher(pool, S, async ev => {
   await callService(radarUrl, '/internal/v1/events', { token: internalToken, body: { id: ev.id, topic: ev.topic, payload: ev.payload } });
