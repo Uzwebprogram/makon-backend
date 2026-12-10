@@ -7,7 +7,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync } from 'node:cry
  * gateway share. The IV is derived from the URL, so one photo always gets the same token (and the same
  * browser and disk cache entry).
  */
-export const PHOTO_HOSTS = (process.env.IMG_HOSTS ?? 'olxcdn.com,joymeemedia.uz,joymee.uz,johny.uz,uysot.uz,telesco.pe,telegram-cdn.org,cdn-telegram.org')
+export const PHOTO_HOSTS = (process.env.IMG_HOSTS ?? 'olxcdn.com,joymeemedia.uz,joymee.uz,johny.uz,uysot.uz,uybor.uz,realt24.uz,myijara.uz,realting.com,realting.uz,telesco.pe,telegram-cdn.org,cdn-telegram.org')
   .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
 let cached: { secret: string; key: Buffer } | null = null;

@@ -376,6 +376,8 @@ export function registerGrowth(r: Router, pool: Pool, o: { botUrl: string; inter
     const at = str(b, 'at', { max: 40, optional: true });
     const when = at ? new Date(at) : null;
     if (when && Number.isNaN(when.getTime())) throw new Fail('VALIDATION_ERROR', { field: 'at' });
+    // a time already gone is a typo, not "send now": sending to everyone cannot be undone
+    if (when && when.getTime() < Date.now() - 60_000) throw new Fail('VALIDATION_ERROR', { field: 'at', reason: 'past' });
     return tx(pool, async db => {
       const camp = (await db.query(`SELECT status, audience, text_b FROM accounts.campaign WHERE id = $1 FOR UPDATE`, [id])).rows[0];
       if (!camp) throw new Fail('NOT_FOUND');
