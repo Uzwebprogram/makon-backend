@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, asdict
 
 UZS_PER_USD = float(os.environ.get("UZS_PER_USD", "12700"))
 
-RENT = re.compile(r"(ijara|аренд|arenda|сда[её]тся|сдаю|сдам|o?beril|oberl|kimlarga|kimlar uchun|oilaga|qizlarga|\d\s*ta\s*qiz|ойла|кизла|for rent|\brent\b)", re.I)
+RENT = re.compile(r"(ijara|ижара|ижарага|аренд|сда[её]т|берил|обер|arenda|сда[её]тся|сдаю|сдам|o?beril|oberl|kimlarga|kimlar uchun|oilaga|qizlarga|\d\s*ta\s*qiz|ойла|кизла|for rent|\brent\b)", re.I)
 SALE = re.compile(r"(sotiladi|sotaman|прода[её]тся|продам|продаю|for sale)", re.I)
 OWNER = re.compile(r"(egasidan|uy egasi|o'zim beraman|хозяин|собственник|без посредник|без риелтор|rieltorlar bezovta|rieltorsiz|от хозяина)", re.I)
 REALTOR = re.compile(r"(komissiya|комисси|услуг[аи]|xizmat haqi|rieltor|агентств|agentlik|realty|ри[еэ]л?тор|рел?тор|makler|маклер)", re.I)
@@ -22,19 +22,26 @@ ROOM_WORDS = [
     (re.compile(r"(тр[её]шк|тр[её]хкомнат|uch\s*xonali)", re.I), 3),
     (re.compile(r"(четыр[её]хкомнат|to'?rt\s*xonali)", re.I), 4),
 ]
-ROOMS_NUM = re.compile(r"(\d)\s*(?:-|–)?\s*(?:х\s*)?(?:комн|к\b|xonali|xona|room)", re.I)
+ROOMS_NUM = re.compile(r"(?<!\d)(\d)\s*(?:-|–)?\s*(?:х\s*)?(?:комн|к\b|xonali|xona|хонали|хона|room)", re.I)
+# "Количество комнат: евро 2", "Xonalar soni: 3"
+ROOMS_LABEL = re.compile(r"(?:количество комнат|xonalar soni|хоналар сони)\s*[:\-]?\s*(?:евро|euro|yevro)?\s*(\d)(?!\d)", re.I)
 AREA = re.compile(r"(\d{2,3}(?:[.,]\d)?)\s*(?:m²|м²|m2|м2|кв\.?\s?м|kv\.?\s?m|kvm)", re.I)
 # realtor shorthand "3/2/9": rooms / floor / floors
 ROOM_FLOOR = re.compile(r"(?<![\d/])([1-8])\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])")
 FLOOR_PAIR = re.compile(r"\b(\d{1,2})\s*/\s*(\d{1,2})\b")
-FLOOR_WORD = re.compile(r"(\d{1,2})\s*-?\s*(?:qavat|этаж|эт\.)", re.I)
-FLOORS_WORD = re.compile(r"(\d{1,2})\s*-?\s*(?:qavatli|этажн)", re.I)
+FLOOR_WORD = re.compile(r"(\d{1,2})\s*-?\s*(?:й\s+)?(?:qavat|қават|этаж|эт\.)", re.I)
+FLOORS_WORD = re.compile(r"(\d{1,2})\s*-?\s*(?:х\s+)?(?:qavatli|қаватли|этажн)", re.I)
+FLOOR_LABEL = re.compile(r"этаж\s*:\s*(\d{1,2})(?!\d)", re.I)
+FLOORS_LABEL = re.compile(r"этажность\s*:\s*(\d{1,2})(?!\d)", re.I)
 NUM = r"(?<![\d.,/])(\d{1,3}(?:[ \u00a0]\d{3})+|\d{2,6})"
-USD = re.compile(r"(?:\$\s*" + NUM + r"|" + NUM + r"\.?\s*(?:\$|usd|у\.?е\.?|y\.?e\.?|dollar|доллар))", re.I)
+USD = re.compile(r"(?:\$\s*" + NUM + r"|" + NUM + r"\.?\s*(?:\$|💲|usd|у\.?е\.?|y\.?e\.?|dollar|доллар))", re.I)
 # "1000$ _ 800$ ga beriladi": the asked price, then what the owner agrees to; the client pays the second
 USD_FINAL = re.compile(NUM + r"\s*(?:\$|usd|у\.?е\.?|y\.?e\.?)\s*(?:ga|га)\s+o?ber", re.I)
-UZS_MLN = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:mln|млн)\s*(?:so'm|сум|sum|сўм)?", re.I)
-UZS = re.compile(r"(\d[\d\s]{4,12}\d)\s*(?:so'm|сум|sum|сўм)", re.I)
+UZS_MLN = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:mln|млн|mill?i?on|миллион)", re.I)
+UZS_MING = re.compile(r"(\d{3})\s*(?:ming|минг|тыс)", re.I)
+UZS = re.compile(r"(\d[\d\s.]{4,12}\d)\s*(?:so'?m|сум|sum|сўм|сом)", re.I)
+# "Цена: 550 + коммунальные": a bare amount after the price label is dollars
+PRICE_LABEL = re.compile(r"(?:цена|narxi|нархи)\s*[:\-]?\s*(\d{3,4})\b(?![.,\s]*\d)(?!\s*(?:ming|минг|тыс|mln|млн))", re.I)
 PHONE = re.compile(r"(?:\+?998)[\s\-()]*(\d{2})[\s\-()]*(\d{3})[\s\-]*(\d{2})[\s\-]*(\d{2})")
 # a local number without +998 ("TEL. 947000005"): a known operator code and exactly 9 digits
 LOCAL_PHONE = re.compile(r"(?<![\d+$])(9[0-9]|33|50|55|77|88|20|71|78)[\s\-]?(\d{3})[\s\-]?(\d{2})[\s\-]?(\d{2})(?![\d$])")
@@ -102,7 +109,7 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
     if SALE.search(t) and not RENT.search(t):
         return Skipped("sale_not_in_mvp")
     rf = ROOM_FLOOR.search(t)
-    if not RENT.search(t) and not re.search(r"(xona|комн)", t, re.I) and not rf:
+    if not RENT.search(t) and not re.search(r"(xona|хона|комн)", t, re.I) and not rf:
         return Skipped("not_a_rental")
 
     rooms = None
@@ -111,7 +118,7 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
             rooms = n
             break
     if rooms is None:
-        m = ROOMS_NUM.search(t)
+        m = ROOMS_LABEL.search(t) or ROOMS_NUM.search(t)
         rooms = int(m.group(1)) if m else None
     if rooms is None and rf and int(rf.group(2)) <= int(rf.group(3)):
         rooms = int(rf.group(1))
@@ -130,9 +137,16 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
             signals.append("price_from_uzs")
         else:
             mu = UZS.search(t)
+            mk = UZS_MING.search(t)
+            mp = PRICE_LABEL.search(t)
             if mu:
-                price = _num(mu.group(1)) / UZS_PER_USD
+                price = _num(mu.group(1).replace(".", "")) / UZS_PER_USD
                 signals.append("price_from_uzs")
+            elif mk:
+                price = int(mk.group(1)) * 1000 / UZS_PER_USD
+                signals.append("price_from_uzs")
+            elif mp:
+                price = float(mp.group(1))
     if price is None or not 50 <= price <= 20000:
         return Skipped("no_price")
 
@@ -149,9 +163,9 @@ def extract(text: str, districts: list[dict], channel: str | None = None, source
     elif m and int(m.group(1)) <= int(m.group(2)) <= 60:
         floor, floors = int(m.group(1)), int(m.group(2))
     else:
-        mf = FLOOR_WORD.search(t)
+        mf = FLOOR_LABEL.search(t) or FLOOR_WORD.search(t)
         floor = int(mf.group(1)) if mf else None
-        mfs = FLOORS_WORD.search(t)
+        mfs = FLOORS_LABEL.search(t) or FLOORS_WORD.search(t)
         floors = int(mfs.group(1)) if mfs else None
 
     owner_kind = "unknown"
