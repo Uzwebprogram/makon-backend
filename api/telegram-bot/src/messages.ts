@@ -6,11 +6,20 @@ export const T = {
   start: { uz: 'Assalomu alaykum! Makon Toshkentdagi ijara kvartiralarini bitta joyga yig‘adi: takrorlarsiz, rieltor belgisi va bozor narxi bilan.', ru: 'Здравствуйте! Makon собирает аренду квартир Ташкента в одном месте: без повторов, с отметкой «хозяин или риелтор» и обычной ценой.', en: 'Hi! Makon collects Tashkent flat rentals in one place: no duplicates, owner-or-realtor marks and the usual price.' } as L,
   open: { uz: 'Ilovani ochish', ru: 'Открыть приложение', en: 'Open the app' } as L,
   look: { uz: 'Ko‘rish', ru: 'Посмотреть', en: 'View' } as L,
-  help: { uz: 'Radar sozlang: mos kvartira chiqishi bilan shu yerga xabar keladi. Hech qachon oldindan to‘lov qilmang.', ru: 'Настройте Радар: подходящие квартиры будут приходить сюда сразу. Никогда не платите заранее.', en: 'Set up Radar: matching flats arrive here right away. Never pay in advance.' } as L,
+  help: { uz: 'Radar sozlang: mos kvartiralar shu yerga soatiga bir marta bitta post bo‘lib keladi. Hech qachon oldindan to‘lov qilmang.', ru: 'Настройте Радар: подходящие квартиры будут приходить сюда одним постом раз в час. Никогда не платите заранее.', en: 'Set up Radar: matching flats arrive here as one post once an hour. Never pay in advance.' } as L,
   match: { uz: 'Radar: yangi kvartira', ru: 'Радар: новая квартира', en: 'Radar: new flat' } as L,
   offer: { uz: 'So‘rovingizga yangi taklif keldi', ru: 'На ваш запрос пришло новое предложение', en: 'A new offer for your request' } as L,
   accepted: { uz: 'Mijoz taklifingizga «Qiziq» dedi, kontaktlar ochildi', ru: 'Клиент ответил «Интересно», контакты открыты', en: 'The client is interested, contacts are open' } as L,
   digest: { uz: 'Radar: bugun {n} ta yangi kvartira', ru: 'Радар: {n} новых квартир за сегодня', en: 'Radar: {n} new flats today' } as L,
+  viewAll: { uz: 'Ko‘rish ({n})', ru: 'Смотреть ({n})', en: 'View ({n})' } as L,
+  openListing: { uz: 'Makonda ochish', ru: 'Открыть в Makon', en: 'Open in Makon' } as L,
+  moreInApp: { uz: 'Yana {n} ta kvartira ilovada', ru: 'Ещё {n} в приложении', en: '{n} more in the app' } as L,
+  openRadar: { uz: 'Radarni ochish', ru: 'Открыть Радар', en: 'Open Radar' } as L,
+  gone: { uz: 'Bu tanlov eskirgan. Yangi kvartiralar ilovada.', ru: 'Эта подборка устарела. Свежие квартиры в приложении.', en: 'This selection has expired. Fresh flats are in the app.' } as L,
+  owner: { uz: 'Egasidan', ru: 'От хозяина', en: 'From the owner' } as L,
+  realtor: { uz: 'Rieltor, komissiya {p}%', ru: 'Риелтор, комиссия {p}%', en: 'Realtor, {p}% fee' } as L,
+  perMonth: { uz: 'oyiga', ru: 'в месяц', en: 'per month' } as L,
+  flat: { uz: '{r} xonali kvartira', ru: '{r}-комнатная квартира', en: '{r}-room flat' } as L,
   rooms: { uz: 'xonali', ru: 'комн.', en: 'rooms' } as L,
   floor: { uz: 'qavat', ru: 'эт.', en: 'fl.' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
@@ -38,4 +47,71 @@ export function compose(kind: string, lang: Lang, data: Record<string, any>): { 
     case 'digest': return { text: T.digest[lang].replace('{n}', String(data.count ?? 0)), path: 'feed' };
     default: return { text: T.help[lang], path: 'feed' };
   }
+}
+
+/** A flat as the digest carries it (a listings card, photo already an opaque /v1/img path). */
+export type Card = {
+  id: number; rooms: number; area: number | null; floor: number | null; floors: number | null; price_usd: number;
+  district: { name: string | null } | null; landmark: string | null; owner_kind: string; commission_pct: number | null;
+  photo: string | null; market: { delta_pct: number | null } | null;
+};
+
+const plural = (n: number, one: string, few: string, many: string) => {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+};
+const usd = (n: number) => '$' + n.toLocaleString('en-US').replace(/,/g, ' ');
+
+/**
+ * The short selling text under the digest album. Several wordings so the hourly post does not read the same
+ * every time; the variant is picked from the digest id, so a retry sends the same text.
+ */
+export function digestText(lang: Lang, cards: Card[], total: number, seed: string): string {
+  const prices = cards.map(c => c.price_usd).filter(p => p > 0);
+  const from = prices.length ? Math.min(...prices) : null;
+  const below = cards.filter(c => (c.market?.delta_pct ?? 0) <= -10).length;
+  const districts = [...new Set(cards.map(c => c.district?.name).filter(Boolean))].slice(0, 3) as string[];
+  const pick = <T>(xs: T[]) => xs[[...seed].reduce((s, ch) => (s * 31 + ch.charCodeAt(0)) >>> 0, 7) % xs.length];
+  if (lang === 'ru') {
+    const flats = `${total} ${plural(total, 'новая квартира', 'новые квартиры', 'новых квартир')}`;
+    const head = pick([
+      `🏠 Радар нашёл ${flats} под ваш запрос`,
+      `🔥 Свежая подборка: ${flats} по вашему Радару`,
+      `✨ ${flats[0].toUpperCase() + flats.slice(1)} под ваши условия, пока их не сняли`,
+    ]);
+    const lines = [head, ''];
+    if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
+    if (from) lines.push(`💵 от ${usd(from)} в месяц`);
+    if (below) lines.push(`📉 ${below} ${plural(below, 'квартира', 'квартиры', 'квартир')} ниже рыночной цены`);
+    lines.push('', pick(['Хорошие варианты уходят за пару часов: посмотрите первыми.', 'Смотрите сейчас, пока хозяева не нашли жильцов.', 'Без дублей и с честной ценой рынка.']));
+    return lines.join('\n');
+  }
+  if (lang === 'uz') {
+    const lines = [`🏠 Radar so‘rovingiz bo‘yicha ${total} ta yangi kvartira topdi`, ''];
+    if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
+    if (from) lines.push(`💵 oyiga ${usd(from)} dan`);
+    if (below) lines.push(`📉 ${below} tasi bozor narxidan arzon`);
+    lines.push('', 'Yaxshi variantlar tez ketadi: birinchi bo‘lib ko‘ring.');
+    return lines.join('\n');
+  }
+  const lines = [`🏠 Radar found ${total} new ${total === 1 ? 'flat' : 'flats'} for your request`, ''];
+  if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
+  if (from) lines.push(`💵 from ${usd(from)} per month`);
+  if (below) lines.push(`📉 ${below} below the market price`);
+  lines.push('', 'Good flats go fast: be the first to look.');
+  return lines.join('\n');
+}
+
+/** One flat as its own post: key facts only, never where it was found. */
+export function cardText(c: Card, lang: Lang): string {
+  const title = c.rooms > 0 ? T.flat[lang].replace('{r}', String(c.rooms)) : (lang === 'ru' ? 'Студия' : lang === 'uz' ? 'Studiya' : 'Studio');
+  const place = [c.district?.name, c.landmark].filter(Boolean).join(', ');
+  const lines = [`🏠 ${title}${place ? '\n📍 ' + place : ''}`, `💵 ${usd(c.price_usd)} ${T.perMonth[lang]}`];
+  const delta = c.market?.delta_pct;
+  if (delta !== null && delta !== undefined && delta <= -10) lines[1] += ` · ${T.below[lang].replace('{p}', String(Math.abs(delta)))}`;
+  const facts = [c.area ? `${c.area} м²` : '', c.floor ? `${c.floor}${c.floors ? '/' + c.floors : ''} ${T.floor[lang]}` : ''].filter(Boolean);
+  if (facts.length) lines.push(`📐 ${facts.join(' · ')}`);
+  if (c.owner_kind === 'realtor') lines.push(`👤 ${T.realtor[lang].replace('{p}', String(c.commission_pct ?? 50))}`);
+  else if (c.owner_kind === 'owner' || c.owner_kind === 'verified') lines.push(`👤 ${T.owner[lang]}`);
+  return lines.join('\n');
 }

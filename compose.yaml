@@ -139,6 +139,7 @@ services:
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
       TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:-}
       MINI_APP_URL: ${MINI_APP_URL:-http://localhost:5174}
+      GATEWAY_URL: http://gateway:8000
   gateway:
     <<: *node
     build: { context: ./api, args: { SERVICE: gateway } }
