@@ -8,7 +8,7 @@ import { log } from '../../lib/log.ts';
 import { enqueue, firstTime, startDispatcher } from '../../lib/outbox.ts';
 import { bool, date, int, intList, oneOf, only, qOne, str, uuidParam } from '../../lib/valid.ts';
 import { AUTO, parseQuiet, startDigest } from './digest.ts';
-import { matchListing, type ListingSnapshot } from './matching.ts';
+import { backfillRequest, matchListing, type ListingSnapshot } from './matching.ts';
 
 /**
  * Radar: saved searches, matches pushed to Telegram, and counter-offers from owners and realtors
@@ -109,18 +109,27 @@ r.get('/v1/me/requests', async c => {
 r.post('/v1/me/requests', async c => {
   const who = customer(c.who);
   const x = requestInput(await c.json(), false);
+  const id = uuidv7();
   return tx(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['radar:' + who]);
     const n = Number((await db.query(`SELECT count(*) FROM radar.request WHERE account_id = $1 AND status = 'active'`, [who])).rows[0].count);
     if (n >= MAX_ACTIVE) throw new Fail('REQUEST_LIMIT_REACHED', { max: MAX_ACTIVE });
-    const id = uuidv7();
     await db.query(`INSERT INTO radar.request (id, account_id, district_ids, rooms, price_min, price_max, move_in, household, owners_only, raw_text)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
       [id, who, x.district_ids ?? [], x.rooms ?? [], x.price_min ?? null, x.price_max ?? null, x.move_in ?? null, x.household ?? null, x.show_realtors === false, x.raw_text ?? null]);
     const row = (await db.query(`SELECT ${REQ_COLS} FROM radar.request r WHERE r.id = $1`, [id])).rows[0];
     return ok(view(row), 201);
-  });
+  }).finally(() => backfill(id));
 });
+
+/** Flats already in the feed for a new, edited or re-enabled Radar; runs after the reply, failures only logged. */
+function backfill(requestId: string) {
+  setTimeout(() => {
+    backfillRequest(pool, listingsUrl, internalToken, requestId)
+      .then(n => log('info', 'radar backfill', { request_id: requestId, matches: n }))
+      .catch(err => log('warn', 'radar backfill failed', { request_id: requestId, error: String(err) }));
+  }, 200);
+}
 r.patch('/v1/me/requests/:id', async c => {
   const who = customer(c.who);
   const id = uuidParam(c.params.id);
@@ -139,6 +148,7 @@ r.patch('/v1/me/requests/:id', async c => {
       owners_only = coalesce($8, owners_only), raw_text = coalesce($9, raw_text), status = coalesce($10, status), updated_at = now() WHERE id = $1`,
     [id, x.district_ids ?? null, x.rooms ?? null, x.price_min ?? null, x.price_max ?? null, x.move_in ?? null, x.household ?? null,
       x.show_realtors === undefined ? null : !x.show_realtors, x.raw_text ?? null, x.status ?? null, has('price_min'), has('price_max'), has('move_in'), has('household')]);
+  backfill(id);
   return ok(view(await ownRequest(who, id)));
 });
 r.post('/v1/me/requests/:id/close', async c => {
@@ -456,6 +466,10 @@ const stopOutbox = startDispatcher(pool, S, async ev => {
   if (acc.status !== 'active' || acc.notify_mode === 'off') { log('info', 'notification skipped', { topic: ev.topic, account_id: p.account_id, status: acc.status, notify_mode: acc.notify_mode }); return; }
   await callService(botUrl, '/internal/v1/send', { token: internalToken, timeoutMs: 60_000, body: { event_id: ev.id, telegram_id: acc.telegram_id, lang: acc.lang, kind: ev.topic.slice(7), data: p } });
 });
+
+// once at start: Radars that never got a single match (created before backfill existed, or nothing new came since)
+pool.query(`SELECT r.id FROM radar.request r WHERE r.status = 'active' AND NOT EXISTS (SELECT 1 FROM radar.match m WHERE m.request_id = r.id)`)
+  .then(res => { for (const x of res.rows) backfill(x.id); }).catch(err => log('warn', 'radar backfill scan failed', { error: String(err) }));
 
 const stopDigest = startDigest({ pool, accountsUrl, listingsUrl, internalToken, quiet: parseQuiet(process.env.RADAR_QUIET_HOURS) });
 onShutdown(server, async () => { stopOutbox(); stopDigest(); await pool.end(); });
