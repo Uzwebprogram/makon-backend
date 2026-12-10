@@ -28,7 +28,8 @@ TICK_SECONDS = int(os.environ.get("COLLECTOR_TICK_SECONDS", "60"))
 _MSG = re.compile(r'<div class="tgme_widget_message[^"]*"[^>]*data-post="([^"/]+)/(\d+)"')
 _TEXT = re.compile(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.S)
 _TIME = re.compile(r'<time[^>]*datetime="([^"]+)"')
-_PHOTO = re.compile(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)")
+_PHOTO = re.compile(r"""tgme_widget_message_(?:photo_wrap|video_thumb)[^>]*background-image:\s*url\(['"]?([^'")]+)['"]?\)""")
+ALBUM_GAP = 15  # an album posted right before its text (ids just below the text post) belongs to that post
 
 
 def _clean(fragment: str) -> str:
@@ -38,24 +39,31 @@ def _clean(fragment: str) -> str:
 
 
 def parse_page(page: str) -> list[dict]:
-    """Posts on one preview page, oldest first. Posts without text (photo only, service messages) are dropped."""
+    """Posts on one preview page, oldest first. Posts without text (photo only, service messages) are dropped,
+    but many realtors post the photos as an album and the description as the next message: such photos are
+    given to that next text post."""
     marks = list(_MSG.finditer(page))
     posts = []
+    pending: tuple[int, list[str]] | None = None
     for i, m in enumerate(marks):
         chunk = page[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(page)]
         t = _TEXT.search(chunk)
-        if not t:
-            continue
-        text = _clean(t.group(1))
+        text = _clean(t.group(1)) if t else ""
         if not text:
+            pics = _PHOTO.findall(chunk)
+            pending = (int(m.group(2)), pics) if pics else None
             continue
+        photos = _PHOTO.findall(chunk)
+        if not photos and pending and 0 < int(m.group(2)) - pending[0] <= ALBUM_GAP:
+            photos = pending[1]
+        pending = None
         when = _TIME.search(chunk)
         posts.append({
             "channel": "@" + m.group(1).lower(),
             "message_id": int(m.group(2)),
             "posted_at": when.group(1) if when else dt.datetime.now(dt.timezone.utc).isoformat(),
             "text": text,
-            "photos": _PHOTO.findall(chunk)[:10],
+            "photos": photos[:10],
         })
     return posts
 
@@ -117,7 +125,7 @@ def tick() -> None:
                 pass
             continue
         districts = districts or clients.districts()
-        run = process_batch(posts, source_id=src["id"], districts=districts)
+        run = process_batch(posts, source_id=src["id"], districts=districts, source_title=src.get("title"))
         log.info("%s: %s new posts, %s created, %s reposts, %s skipped", handle, len(posts), run["listings_created"], run["reposts"], run["skipped"])
         time.sleep(2)
 

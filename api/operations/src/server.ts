@@ -226,19 +226,31 @@ r.get('/v1/admin/audit/operations', auditList(pool, S));
 registerParsers(r, pool);
 
 // ---- internal (pipeline) --------------------------------------------------------------------
+/** {reason: count} from the pipeline: short keys, small counts, at most 20 reasons. */
+function skipReasons(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) throw new Fail('VALIDATION_ERROR', { field: 'skip_reasons', reason: 'object' });
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(v as Record<string, unknown>).slice(0, 20)) {
+    if (!/^[a-z_]{1,40}$/.test(k) || !Number.isInteger(n) || (n as number) < 0 || (n as number) > 100000) throw new Fail('VALIDATION_ERROR', { field: 'skip_reasons', reason: 'invalid' });
+    out[k] = n as number;
+  }
+  return JSON.stringify(out);
+}
 r.get('/internal/v1/sources', async () => {
-  const rows = (await pool.query(`SELECT id, handle, lang, poll_minutes, last_message_id, last_polled_at FROM operations.source WHERE status = 'active' ORDER BY id`)).rows;
+  const rows = (await pool.query(`SELECT id, handle, title, lang, poll_minutes, last_message_id, last_polled_at FROM operations.source WHERE status = 'active' ORDER BY id`)).rows;
   return ok({ items: rows.map(x => ({ ...x, id: Number(x.id), last_message_id: Number(x.last_message_id) })) });
 });
 r.post('/internal/v1/pipeline-runs', async c => {
   const b = await c.json();
-  only(b, ['source_id', 'started_at', 'posts_in', 'skipped', 'listings_created', 'reposts', 'errors', 'status', 'error_sample', 'last_message_id']);
+  only(b, ['source_id', 'started_at', 'posts_in', 'skipped', 'listings_created', 'reposts', 'errors', 'status', 'error_sample', 'last_message_id', 'skip_reasons']);
+  const reasons = skipReasons(b.skip_reasons);
   const sourceId = int(b, 'source_id', { min: 1, optional: true }) ?? null;
-  const row = (await pool.query(`INSERT INTO operations.pipeline_run (source_id, started_at, finished_at, posts_in, skipped, listings_created, reposts, errors, status, error_sample)
-    VALUES ($1, coalesce($2::timestamptz, now()), now(), $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+  const row = (await pool.query(`INSERT INTO operations.pipeline_run (source_id, started_at, finished_at, posts_in, skipped, listings_created, reposts, errors, status, error_sample, skip_reasons)
+    VALUES ($1, coalesce($2::timestamptz, now()), now(), $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
     [sourceId, str(b, 'started_at', { max: 40, optional: true }) ?? null, int(b, 'posts_in', { min: 0 }), int(b, 'skipped', { min: 0, optional: true }) ?? 0,
       int(b, 'listings_created', { min: 0, optional: true }) ?? 0, int(b, 'reposts', { min: 0, optional: true }) ?? 0, int(b, 'errors', { min: 0, optional: true }) ?? 0,
-      oneOf(b, 'status', ['ok', 'partial', 'failed'] as const)!, str(b, 'error_sample', { max: 1000, optional: true }) ?? null])).rows[0];
+      oneOf(b, 'status', ['ok', 'partial', 'failed'] as const)!, str(b, 'error_sample', { max: 1000, optional: true }) ?? null, reasons])).rows[0];
   const last = int(b, 'last_message_id', { min: 0, optional: true });
   if (sourceId) await pool.query(`UPDATE operations.source SET last_polled_at = now(), last_message_id = greatest(last_message_id, coalesce($2, 0)) WHERE id = $1`, [sourceId, last ?? null]);
   return ok({ id: Number(row.id) }, 201);
