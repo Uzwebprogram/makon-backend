@@ -19,6 +19,7 @@ import { GOOD_PCT, marketLabel, recompute, WARN_PCT } from './market.ts';
 import { parseQuery, type District } from './parse.ts';
 import { FRESH_DAYS, registerMine, startStaleWorker } from './mine.ts';
 import { bump, registerCabinet } from './cabinet.ts';
+import { registerPublicMap } from './publicmap.ts';
 
 /**
  * Listings: the flat catalogue (feed, filters, card, price history, market price), favourites,
@@ -634,6 +635,7 @@ registerPriceCheck(r, pool);
 registerRecheck(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);
+registerPublicMap(r, pool);
 // cabinet first: its /v1/me/listings/stats must win over mine's /v1/me/listings/:id
 registerCabinet(r, pool, { card, accountsUrl, internalToken });
 registerMine(r, pool, { card, accountsUrl, internalToken });

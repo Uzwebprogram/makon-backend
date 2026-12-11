@@ -31,6 +31,8 @@ export const ROUTES: Route[] = [
   // The catalogue is for signed-in clients only (the mini-app always signs in with Telegram first): an anonymous
   // script cannot walk it, and each account has an hourly read budget in the gateway. Districts stay public (cabinet).
   { prefix: /^\/v1\/districts$/, upstream: 'listings', auth: 'none' },
+  // Public price map (marketing site): aggregates only, cached; its own per-IP budget in the gateway.
+  { prefix: /^\/v1\/public\/hex-prices$/, upstream: 'listings', auth: 'none' },
   { prefix: /^\/v1\/districts\/prices$/, upstream: 'listings', auth: 'client' },
   { prefix: /^\/v1\/(listings|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'client' },
   { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
