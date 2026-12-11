@@ -164,6 +164,31 @@ r.get('/v1/listings', async c => {
   return ok({ ...page(rows, limit, offset), items });
 });
 
+/**
+ * Every flat of a feed query in one light response, for the map: no paging round trips and no per-row
+ * channel counts. Same filters as /v1/listings; capped at 400, newest first.
+ */
+const PIN_COLS = `l.id, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.district_id, l.landmark, l.owner_kind, l.lat, l.lng, l.photos[1] AS photo, l.shared`;
+r.get('/v1/listings/pins', async c => {
+  const { limit } = paging(c.query, 400, 400);
+  const { where, args, order } = feedSql(c.query);
+  args.push(limit);
+  const rows = (await pool.query(`SELECT ${PIN_COLS} FROM listings.listing l WHERE ${where} ORDER BY ${order} LIMIT $${args.length}`, args)).rows;
+  const ds = await districts();
+  const items = rows.map(row => {
+    const d = ds.find(x => x.id === row.district_id);
+    return {
+      id: Number(row.id), rooms: row.rooms, area: row.area === null ? null : Number(row.area), floor: row.floor, floors: row.floors,
+      price_usd: row.price_usd, landmark: row.landmark, owner_kind: row.owner_kind, shared: Boolean(row.shared),
+      district: d ? { id: d.id, slug: d.slug, name: dname(d, c.lang) } : null,
+      geo: row.lat != null && row.lng != null ? { lat: Number(row.lat), lng: Number(row.lng), exact: true }
+        : d?.lat != null && d?.lng != null ? { lat: Number(d.lat), lng: Number(d.lng), exact: false } : null,
+      photo: clientPhoto(row.photo),
+    };
+  });
+  return ok({ items, truncated: rows.length >= limit });
+});
+
 r.get('/v1/listings/:id', async c => {
   const id = idParam(c.params.id);
   const row = (await pool.query(`SELECT ${CARD_COLS}, l.description, l.agent_id, l.author_id, a.name AS agent_name, a.photo AS agent_photo,
