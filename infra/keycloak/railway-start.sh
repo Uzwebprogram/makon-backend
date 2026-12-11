@@ -50,9 +50,12 @@ harden() {
 # browser restarts and idle time, for STAFF_REMEMBER_DAYS (default 30) at most. An existing realm doesn't get these
 # from the realm file (a re-import would wipe users), so they are applied here on every start.
 remember_device() {
-  local kc=$1 cfg=$2 secs=$(( ${STAFF_REMEMBER_DAYS:-30} * 86400 )) cid sid
-  cid=$("$kc" get clients -r makon-staff --config "$cfg" -q clientId=makon-admin --fields id --format csv --noquotes 2>/dev/null | head -1)
-  sid=$("$kc" get client-scopes -r makon-staff --config "$cfg" --fields id,name --format csv --noquotes 2>/dev/null | awk -F, '$2=="offline_access"{print $1; exit}')
+  # plain bash only: the Keycloak image has no awk
+  local kc=$1 cfg=$2 secs=$(( ${STAFF_REMEMBER_DAYS:-30} * 86400 )) cid='' sid='' id name
+  while IFS=, read -r id name; do [ -z "$cid" ] && cid=$id; done \
+    < <("$kc" get clients -r makon-staff --config "$cfg" -q clientId=makon-admin --fields id --format csv --noquotes 2>/dev/null)
+  while IFS=, read -r id name; do [ "$name" = offline_access ] && sid=$id; done \
+    < <("$kc" get client-scopes -r makon-staff --config "$cfg" --fields id,name --format csv --noquotes 2>/dev/null)
   if [ -n "$cid" ] && [ -n "$sid" ] \
     && "$kc" update realms/makon-staff --config "$cfg" -s offlineSessionIdleTimeout="$secs" \
          -s offlineSessionMaxLifespanEnabled=true -s offlineSessionMaxLifespan="$secs" \
