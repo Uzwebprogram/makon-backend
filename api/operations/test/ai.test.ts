@@ -26,10 +26,17 @@ test('markdown is stripped for Telegram plain text', () => {
 
 test('tts: SSML escapes the text and names the voice; the cache key depends on voice and text', async () => {
   const { ssml, ttsKey } = await import('../src/ai/tts.ts');
-  const x = ssml('2 xonali <yangi> & "arzon"', 'uz', 'uz-UZ-MadinaNeural');
+  const x = ssml('2 xonali <yangi> & "arzon"', 'uz', 'uz-UZ-SardorNeural');
   assert.match(x, /xml:lang="uz-UZ"/);
-  assert.match(x, /<voice name="uz-UZ-MadinaNeural">/);
+  assert.match(x, /<voice name="uz-UZ-SardorNeural">/);
   assert.match(x, /2 xonali &lt;yangi&gt; &amp; &quot;arzon&quot;/);
   assert.equal(ttsKey('a', 'salom'), ttsKey('a', 'salom'));
   assert.notEqual(ttsKey('a', 'salom'), ttsKey('b', 'salom'));
+});
+
+test('tts: only characters past the free monthly allowance are paid', async () => {
+  const { billable } = await import('../src/ai/tts.ts');
+  assert.equal(billable(0, 100, 500_000), 0);
+  assert.equal(billable(499_950, 100, 500_000), 50);
+  assert.equal(billable(600_000, 100, 500_000), 100);
 });
