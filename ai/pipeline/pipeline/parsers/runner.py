@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.error
 
-from .. import clients as default_clients
+from .. import clients as default_clients, logfmt
 from . import birbir, hata, johny, joymee, myijara, olx, realt24, realting, recheck, uybor, uysot
 from .common import parse_time
 from .http import Fetcher, FetchError
@@ -82,6 +82,10 @@ def run_parser(p: dict, clients=default_clients, fetcher: Fetcher | None = None)
                     fatal = str(err)
                 break
             if not found:
+                if page == 0:
+                    # a first page without ads means the site changed its markup or served a stub, not "nothing new"
+                    fatal = "первая страница сайта пустая: объявления не найдены (сайт изменил вёрстку или отдал заглушку)"
+                    buf["errors"].append("стр. 1: объявления не найдены")
                 break
             c["pages"] += 1
             fresh = 0
@@ -235,7 +239,7 @@ def tick(clients=default_clients) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format='{"level":"%(levelname)s","service":"parsers","msg":"%(message)s"}')
+    logfmt.setup("parsers")
     if len(sys.argv) == 3 and sys.argv[1] == "--once":
         p = next(x for x in default_clients.parsers() if x["site"] == sys.argv[2])
         print(run_parser(p))

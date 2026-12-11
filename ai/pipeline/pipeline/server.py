@@ -17,11 +17,11 @@ import os
 import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import ai_extract, clients
+from . import ai_extract, clients, logfmt
 from .extract import Extracted, extract
 from .process import process_batch
 
-logging.basicConfig(level=logging.INFO, format='{"level":"%(levelname)s","service":"pipeline","msg":"%(message)s"}')
+logfmt.setup("pipeline")
 PORT = int(os.environ.get("PORT", "3600"))
 
 

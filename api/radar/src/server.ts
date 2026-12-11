@@ -229,8 +229,10 @@ r.post('/v1/me/offers/:id/respond', async c => {
   return tx(pool, async db => {
     const o = (await db.query(`SELECT o.id, o.status, o.from_account_id, o.from_kind, o.listing_id, o.listing_snapshot, r.account_id FROM radar.offer o JOIN radar.request r ON r.id = o.request_id WHERE o.id = $1 FOR UPDATE OF o`, [id])).rows[0];
     if (!o || o.account_id !== who) throw new Fail('NOT_FOUND');
-    if (!['new', 'seen'].includes(o.status)) throw new Fail('CONFLICT');
     const status = decision === 'interested' ? 'open' : 'declined';
+    // a double tap sends the same answer twice: the second one just confirms it instead of a «conflict» error
+    if (o.status === status) return ok({ id, status });
+    if (!['new', 'seen'].includes(o.status)) throw new Fail('CONFLICT');
     await db.query(`UPDATE radar.offer SET status = $2, updated_at = now() WHERE id = $1`, [id, status]);
     // Makon's own offer: «Интересно» opens the listing's contact (recorded like a contact opening in the app)
     if (status === 'open' && o.from_kind === 'makon') {

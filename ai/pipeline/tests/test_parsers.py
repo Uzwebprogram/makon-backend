@@ -190,6 +190,22 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("HTTP 503", c.finished["error_sample"])
         self.assertNotIn("newest", c.finished["state"])
 
+    def test_empty_first_page_fails_run(self):
+        # a site that changed its markup returns a page without ads: that is a failure, not "nothing new"
+        c = FakeClients()
+        res = run_parser(PARSER, c, FakeFetcher([]))
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("первая страница", c.finished["error_sample"])
+        self.assertNotIn("newest", c.finished["state"])
+
+    def test_json_log_lines(self):
+        import json, logging
+        from pipeline.logfmt import JsonFormatter
+        rec = logging.LogRecord("httpx", logging.INFO, "f", 1, 'HTTP Request: POST "HTTP/1.1 200 OK"', None, None)
+        line = json.loads(JsonFormatter("parsers").format(rec))
+        self.assertEqual((line["level"], line["service"]), ("INFO", "parsers"))
+        self.assertIn('"HTTP/1.1 200 OK"', line["msg"])
+
     def test_staff_stop(self):
         page = fixture("olx_offers.json")
         c = FakeClients(stop_after=1)
