@@ -13,6 +13,18 @@ export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; toke
   const deps = { pool, ai, listingsUrl: o.listingsUrl, token: o.token };
   const LANGS = ['uz', 'ru', 'en'] as const;
 
+  // ---- Makonchik's voice: the robot's words read aloud (cached per sentence) ----
+  const tts = new Tts(pool, ai);
+  r.post('/v1/me/ai/tts', async c => {
+    const who = customer(c.who);
+    const b = await c.json();
+    only(b, ['text', 'lang']);
+    const text = reqStr(b, 'text', { max: 600 }).replace(/\s+/g, ' ').trim();
+    return ok(await tts.speak('acc:' + who, text, oneOf(b, 'lang', LANGS, true) ?? c.lang));
+  });
+  setInterval(() => { tts.cleanup().catch(() => {}); }, 6 * 3600_000).unref();
+
+
   // ---- advisor ----
   // bot: subject tg:<telegram id>
   r.post('/internal/v1/ai/advisor', async c => {
@@ -46,17 +58,6 @@ export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; toke
     await reset(pool, 'acc:' + customer(c.who));
     return ok({ reset: true });
   });
-
-  // ---- Makonchik's voice: the robot's words read aloud (cached per sentence) ----
-  const tts = new Tts(pool, ai);
-  r.post('/v1/me/ai/tts', async c => {
-    const who = customer(c.who);
-    const b = await c.json();
-    only(b, ['text', 'lang']);
-    const text = reqStr(b, 'text', { max: 600 }).replace(/\s+/g, ' ').trim();
-    return ok(await tts.speak('acc:' + who, text, oneOf(b, 'lang', LANGS, true) ?? c.lang));
-  });
-  setInterval(() => { tts.cleanup().catch(() => {}); }, 6 * 3600_000).unref();
 
   // ---- search / Radar request parsing (called by listings when the rules fall short) ----
   r.post('/internal/v1/ai/parse', async c => {
@@ -102,7 +103,7 @@ export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; toke
     const s = await ai.settings();
     const spent = await ai.spentToday();
     return ok({
-      days: rows, month, advisor_today: advisor, settings: s,
+      days: rows, month, advisor_today: advisor, settings: s, tts: await tts.usage(),
       budget: { daily_usd: s.daily_budget_usd, spent_today_usd: spent, month_usd: month.reduce((a, x) => a + Number(x.cost_usd), 0) },
       status: { tts: tts.configured, key: ai.hasKey, available: ai.available(), disabled_reason: ai.disabledReason, advisor_model: ADVISOR_MODEL, parse_model: PARSE_MODEL },
     });

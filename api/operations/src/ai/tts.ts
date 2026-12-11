@@ -5,7 +5,7 @@ import type { Ai } from './core.ts';
 
 /**
  * Makonchik's voice: Azure AI Speech neural voices (natural Uzbek and Russian), called over REST.
- * Env: AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (e.g. westeurope); voices TTS_VOICE_UZ / _RU / _EN; TTS=off switches it off.
+ * Env: AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (e.g. northeurope); voices TTS_VOICE_UZ / _RU / _EN, TTS_PITCH / TTS_RATE; TTS=off.
  * Every distinct sentence is synthesised once and kept in operations.tts_cache, so the robot's repeated phrases cost
  * nothing after the first time. Paid calls go into the AI ledger (feature «tts») and count towards the daily AI budget.
  * Without a key the endpoint answers { audio: null } and the mini-app falls back to the phone's own voice.
@@ -13,22 +13,26 @@ import type { Ai } from './core.ts';
 export type Lang = 'uz' | 'ru' | 'en';
 
 const VOICES: Record<Lang, string> = {
-  uz: process.env.TTS_VOICE_UZ || 'uz-UZ-MadinaNeural',
-  ru: process.env.TTS_VOICE_RU || 'ru-RU-SvetlanaNeural',
-  en: process.env.TTS_VOICE_EN || 'en-US-AvaNeural',
+  // Makonchik is a boy robot: male voices, lifted a little (pitch/rate below) and given a light metallic tone in the app
+  uz: process.env.TTS_VOICE_UZ || 'uz-UZ-SardorNeural',
+  ru: process.env.TTS_VOICE_RU || 'ru-RU-DmitryNeural',
+  en: process.env.TTS_VOICE_EN || 'en-US-AndrewNeural',
 };
 const LOCALE: Record<Lang, string> = { uz: 'uz-UZ', ru: 'ru-RU', en: 'en-US' };
 const FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
-/** Azure neural TTS list price: $15 per million characters (the first 0.5M a month are free on F0/S0 and not subtracted here). */
+const PITCH = process.env.TTS_PITCH || '+12%';
+const RATE = process.env.TTS_RATE || '+6%';
+/** Azure neural TTS list price: $15 per million characters after the free 0.5M a month (TTS_FREE_CHARS; on the Free F0 tier Azure stops at that limit). */
 export const TTS_USD_PER_CHAR = 15 / 1e6;
+export const TTS_FREE_CHARS = Number(process.env.TTS_FREE_CHARS ?? 500_000);
 export const TTS_MODEL = 'azure-neural-tts';
 const PER_USER_DAILY = Number(process.env.TTS_PER_USER_DAILY) || 120; // new (uncached) sentences per person per day
 
-export const ttsKey = (voice: string, text: string) => createHash('sha256').update(`${voice}\u0001${FORMAT}\u0001${text}`).digest('hex').slice(0, 40);
+export const ttsKey = (voice: string, text: string) => createHash('sha256').update(`${voice}\u0001${FORMAT}\u0001${PITCH}\u0001${RATE}\u0001${text}`).digest('hex').slice(0, 40);
 
 export function ssml(text: string, lang: Lang, voice: string): string {
   const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${LOCALE[lang]}"><voice name="${voice}"><prosody rate="+4%">${esc}</prosody></voice></speak>`;
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${LOCALE[lang]}"><voice name="${voice}"><prosody rate="${RATE}" pitch="${PITCH}">${esc}</prosody></voice></speak>`;
 }
 
 export class Tts {
@@ -84,11 +88,38 @@ export class Tts {
     await this.pool.query(`INSERT INTO operations.tts_cache (key, voice, mime, audio, chars) VALUES ($1, $2, 'audio/mpeg', $3, $4) ON CONFLICT (key) DO NOTHING`, [key, voice, buf, text.length]).catch(() => {});
     await this.pool.query(`INSERT INTO operations.ai_usage (day, feature, model, calls, input_tokens, cost_usd) VALUES (current_date, 'tts', $1, 1, $2, $3)
       ON CONFLICT (day, feature, model) DO UPDATE SET calls = ai_usage.calls + 1, input_tokens = ai_usage.input_tokens + excluded.input_tokens, cost_usd = ai_usage.cost_usd + excluded.cost_usd`,
-    [TTS_MODEL, text.length, text.length * TTS_USD_PER_CHAR]).catch(err => log('warn', 'tts usage not recorded', { error: String(err) }));
+    [TTS_MODEL, text.length, billable(await this.monthChars(), text.length) * TTS_USD_PER_CHAR]).catch(err => log('warn', 'tts usage not recorded', { error: String(err) }));
     return { audio: buf.toString('base64'), mime: 'audio/mpeg', cached: false };
+  }
+
+  /** Characters sent to Azure since the 1st of this month (UTC), before this call. */
+  async monthChars(): Promise<number> {
+    const row = (await this.pool.query(`SELECT coalesce(sum(input_tokens), 0)::bigint AS n FROM operations.ai_usage
+      WHERE feature = 'tts' AND model = $1 AND day >= date_trunc('month', current_date)`, [TTS_MODEL]).catch(() => ({ rows: [{ n: 0 }] }))).rows[0];
+    return Number(row.n);
+  }
+
+  /** For the admin «AI spend» page: this month's characters, the free allowance left and what it cost. */
+  async usage(): Promise<{ configured: boolean; region: string | null; voices: Record<Lang, string>; pitch: string; rate: string;
+    month_chars: number; free_chars: number; free_left: number; month_usd: number; month_calls: number; month_cache_hits: number; cached_sentences: number; failing: boolean }> {
+    const m = (await this.pool.query(`SELECT coalesce(sum(input_tokens) FILTER (WHERE model = $1), 0)::bigint AS chars, coalesce(sum(calls) FILTER (WHERE model = $1), 0)::int AS calls,
+        coalesce(sum(cache_hits), 0)::int AS hits, coalesce(sum(cost_usd), 0)::float AS usd
+      FROM operations.ai_usage WHERE feature = 'tts' AND day >= date_trunc('month', current_date)`, [TTS_MODEL])).rows[0];
+    const cached = Number((await this.pool.query(`SELECT count(*)::int AS n FROM operations.tts_cache`)).rows[0].n);
+    const chars = Number(m.chars);
+    return {
+      configured: this.configured, region: process.env.AZURE_SPEECH_REGION?.trim() || null, voices: VOICES, pitch: PITCH, rate: RATE,
+      month_chars: chars, free_chars: TTS_FREE_CHARS, free_left: Math.max(0, TTS_FREE_CHARS - chars), month_usd: Number(m.usd),
+      month_calls: Number(m.calls), month_cache_hits: Number(m.hits), cached_sentences: cached, failing: Date.now() < this.failedUntil,
+    };
   }
 
   async cleanup(): Promise<void> {
     await this.pool.query(`DELETE FROM operations.tts_cache WHERE used_at < now() - interval '60 days'`);
   }
+}
+
+/** Characters of this call that are paid: whatever goes past the free monthly allowance. */
+export function billable(usedBefore: number, chars: number, free = TTS_FREE_CHARS): number {
+  return Math.max(0, usedBefore + chars - Math.max(free, usedBefore));
 }
