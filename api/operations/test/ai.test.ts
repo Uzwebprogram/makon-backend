@@ -23,3 +23,13 @@ test('advisor shows only flats our tools returned, in the order named, at most 5
 test('markdown is stripped for Telegram plain text', () => {
   assert.equal(plain('## Natija\n**#12** — 2 xonali `600$`'), 'Natija\n#12 — 2 xonali 600$');
 });
+
+test('tts: SSML escapes the text and names the voice; the cache key depends on voice and text', async () => {
+  const { ssml, ttsKey } = await import('../src/ai/tts.ts');
+  const x = ssml('2 xonali <yangi> & "arzon"', 'uz', 'uz-UZ-MadinaNeural');
+  assert.match(x, /xml:lang="uz-UZ"/);
+  assert.match(x, /<voice name="uz-UZ-MadinaNeural">/);
+  assert.match(x, /2 xonali &lt;yangi&gt; &amp; &quot;arzon&quot;/);
+  assert.equal(ttsKey('a', 'salom'), ttsKey('a', 'salom'));
+  assert.notEqual(ttsKey('a', 'salom'), ttsKey('b', 'salom'));
+});
