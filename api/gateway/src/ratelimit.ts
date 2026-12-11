@@ -41,4 +41,4 @@ export const retryAfter = (seconds: number, now = Date.now()) => Math.max(1, Mat
  * hundred cards a day, a scraper walks the whole catalogue. Returns true for those paths.
  */
 export const isCatalogueRead = (method: string, path: string) =>
-  method === 'GET' && /^\/v1\/(listings(\/\d+)?|collections)$/.test(path) || method === 'POST' && path === '/v1/search/parse';
+  method === 'GET' && /^\/v1\/(listings(\/(\d+|pins))?|collections|districts\/prices)$/.test(path) || method === 'POST' && path === '/v1/search/parse';

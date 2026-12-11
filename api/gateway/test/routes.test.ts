@@ -11,6 +11,8 @@ test('admin routes need a staff (Keycloak) token, client routes a client token',
   assert.equal(findRoute('/v1/listings')?.auth, 'client');
   assert.equal(findRoute('/v1/listings/12')?.auth, 'client');
   assert.equal(findRoute('/v1/districts')?.auth, 'none');
+  assert.equal(findRoute('/v1/districts/prices')?.auth, 'client');
+  assert.equal(findRoute('/v1/listings/pins')?.auth, 'client');
   assert.equal(findRoute('/v1/auth/telegram')?.auth, 'none');
   assert.equal(findRoute('/v1/telegram/webhook')?.upstream, 'bot');
 });
