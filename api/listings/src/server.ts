@@ -127,6 +127,28 @@ function feedSql(q: URLSearchParams) {
   const order = { new: `(l.author_id IS NOT NULL AND l.confirmed_at > now() - interval '${FRESH_DAYS} days') DESC, l.first_seen_at DESC, l.id DESC`, price_asc: 'l.price_usd ASC, l.id DESC', price_desc: 'l.price_usd DESC, l.id DESC', market: 'l.market_delta_pct ASC NULLS LAST, l.id DESC' }[f.pick === 'week' ? 'market' : f.sort];
   return { where: where.join(' AND '), args, order };
 }
+/**
+ * District price map for the mini-app: per active district the number of flats and the median monthly price
+ * under the same filters as the feed (rooms, budget, owners only...). Room shares (price per person) do not
+ * move the median. Districts with no flats still come back (count 0) so the map can draw them empty.
+ */
+r.get('/v1/districts/prices', async c => {
+  const q = new URLSearchParams(c.query);
+  q.delete('district'); q.delete('district_in'); // the map shows every district at once
+  const { where, args } = feedSql(q);
+  const rows = (await pool.query(`SELECT l.district_id, count(*)::int AS count,
+      round(percentile_cont(0.5) WITHIN GROUP (ORDER BY l.price_usd) FILTER (WHERE NOT l.shared))::int AS median_usd,
+      min(l.price_usd) FILTER (WHERE NOT l.shared)::int AS min_usd, max(l.price_usd) FILTER (WHERE NOT l.shared)::int AS max_usd
+    FROM listings.listing l WHERE ${where} AND l.district_id IS NOT NULL GROUP BY l.district_id`, args)).rows;
+  const by = new Map(rows.map(x => [Number(x.district_id), x]));
+  const items = (await districts()).filter(d => d.active).map(d => {
+    const x = by.get(d.id);
+    return { id: d.id, slug: d.slug, name: dname(d, c.lang), lat: d.lat == null ? null : Number(d.lat), lng: d.lng == null ? null : Number(d.lng),
+      count: x?.count ?? 0, median_usd: x?.median_usd ?? null, min_usd: x?.min_usd ?? null, max_usd: x?.max_usd ?? null };
+  });
+  return ok({ items });
+});
+
 export async function countFeed(query: string): Promise<number> {
   const { where, args } = feedSql(new URLSearchParams(query));
   return Number((await pool.query(`SELECT count(*) FROM listings.listing l WHERE ${where}`, args)).rows[0].count);
@@ -140,6 +162,31 @@ r.get('/v1/listings', async c => {
   const fav = await favSet(c.who.accountId, rows.map(x => Number(x.id)));
   const items = await Promise.all(rows.slice(0, limit).map(x => card(x, c.lang, fav)));
   return ok({ ...page(rows, limit, offset), items });
+});
+
+/**
+ * Every flat of a feed query in one light response, for the map: no paging round trips and no per-row
+ * channel counts. Same filters as /v1/listings; capped at 400, newest first.
+ */
+const PIN_COLS = `l.id, l.rooms, l.area, l.floor, l.floors, l.price_usd, l.district_id, l.landmark, l.owner_kind, l.lat, l.lng, l.photos[1] AS photo, l.shared`;
+r.get('/v1/listings/pins', async c => {
+  const { limit } = paging(c.query, 400, 400);
+  const { where, args, order } = feedSql(c.query);
+  args.push(limit);
+  const rows = (await pool.query(`SELECT ${PIN_COLS} FROM listings.listing l WHERE ${where} ORDER BY ${order} LIMIT $${args.length}`, args)).rows;
+  const ds = await districts();
+  const items = rows.map(row => {
+    const d = ds.find(x => x.id === row.district_id);
+    return {
+      id: Number(row.id), rooms: row.rooms, area: row.area === null ? null : Number(row.area), floor: row.floor, floors: row.floors,
+      price_usd: row.price_usd, landmark: row.landmark, owner_kind: row.owner_kind, shared: Boolean(row.shared),
+      district: d ? { id: d.id, slug: d.slug, name: dname(d, c.lang) } : null,
+      geo: row.lat != null && row.lng != null ? { lat: Number(row.lat), lng: Number(row.lng), exact: true }
+        : d?.lat != null && d?.lng != null ? { lat: Number(d.lat), lng: Number(d.lng), exact: false } : null,
+      photo: clientPhoto(row.photo),
+    };
+  });
+  return ok({ items, truncated: rows.length >= limit });
 });
 
 r.get('/v1/listings/:id', async c => {

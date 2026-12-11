@@ -1,16 +1,36 @@
 import type { Pool } from 'pg';
 import { Fail } from '../../../lib/errors.ts';
+import { callService } from '../../../lib/internal.ts';
+import { log } from '../../../lib/log.ts';
 import { customer, days, ok, type Router, staff } from '../../../lib/http.ts';
 import { int, oneOf, only, reqStr, str } from '../../../lib/valid.ts';
 import { ADVISOR_MODEL, ask, reset } from './advisor.ts';
 import { Ai } from './core.ts';
 import { PARSE_MODEL, parseRequest } from './parse.ts';
+import { Tts } from './tts.ts';
 
 /** AI endpoints: advisor (bot + mini-app), search parsing, the shared ledger for Python, and the admin spend page. */
 export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; token: string }): Ai {
   const ai = new Ai(pool);
   const deps = { pool, ai, listingsUrl: o.listingsUrl, token: o.token };
   const LANGS = ['uz', 'ru', 'en'] as const;
+
+  // ---- Makonchik's voice: the robot's words read aloud (cached per sentence) ----
+  const tts = new Tts(pool, ai);
+  r.post('/v1/me/ai/tts', async c => {
+    const who = customer(c.who);
+    const b = await c.json();
+    only(b, ['text', 'lang', 'listing_id']);
+    const text = reqStr(b, 'text', { max: 600 }).replace(/\s+/g, ' ').trim();
+    return ok(await tts.speak('acc:' + who, text, oneOf(b, 'lang', LANGS, true) ?? c.lang, int(b, 'listing_id', { min: 1, optional: true }) ?? null));
+  });
+  // a flat's phrases (its price, its street) go when the flat is archived, hidden or deleted
+  const listingsActive = async (ids: number[]) => new Set((await callService<{ items: { id: number; status?: string }[] }>(o.listingsUrl, '/internal/v1/listings/lookup',
+    { method: 'POST', token: o.token, body: { ids } })).items.filter(x => (x.status ?? 'active') === 'active').map(x => Number(x.id)));
+  setInterval(() => { tts.cleanup(listingsActive).catch(err => log('warn', 'tts cleanup failed', { error: String(err) })); }, 3600_000).unref();
+  // the robot's fixed lines are made once and kept: later answers reuse them for free
+  setTimeout(() => { tts.warm().then(n => n && log('info', 'tts: fixed lines made', { made: n })).catch(() => {}); }, 20_000).unref();
+
 
   // ---- advisor ----
   // bot: subject tg:<telegram id>
@@ -90,9 +110,9 @@ export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; toke
     const s = await ai.settings();
     const spent = await ai.spentToday();
     return ok({
-      days: rows, month, advisor_today: advisor, settings: s,
+      days: rows, month, advisor_today: advisor, settings: s, tts: await tts.usage(),
       budget: { daily_usd: s.daily_budget_usd, spent_today_usd: spent, month_usd: month.reduce((a, x) => a + Number(x.cost_usd), 0) },
-      status: { key: ai.hasKey, available: ai.available(), disabled_reason: ai.disabledReason, advisor_model: ADVISOR_MODEL, parse_model: PARSE_MODEL },
+      status: { tts: tts.configured, key: ai.hasKey, available: ai.available(), disabled_reason: ai.disabledReason, advisor_model: ADVISOR_MODEL, parse_model: PARSE_MODEL },
     });
   });
 
