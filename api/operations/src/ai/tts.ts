@@ -28,11 +28,29 @@ export const TTS_FREE_CHARS = Number(process.env.TTS_FREE_CHARS ?? 500_000);
 export const TTS_MODEL = 'azure-neural-tts';
 const PER_USER_DAILY = Number(process.env.TTS_PER_USER_DAILY) || 120; // new (uncached) sentences per person per day
 
-export const ttsKey = (voice: string, text: string) => createHash('sha256').update(`${voice}\u0001${FORMAT}\u0001${PITCH}\u0001${RATE}\u0001${text}`).digest('hex').slice(0, 40);
+export const ttsKey = (voice: string, text: string) => createHash('sha256').update(`emo1\u0001${voice}\u0001${FORMAT}\u0001${PITCH}\u0001${RATE}\u0001${text}`).digest('hex').slice(0, 40);
+
+const pct = (v: string) => Number(v.replace('%', '')) || 0;
+const sign = (n: number) => `${n >= 0 ? '+' : ''}${n}%`;
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+/**
+ * The robot's "emotions": the selected voices have no Azure emotion styles, so each sentence gets its own tone.
+ * An exclamation («Mana bu sizga to‘g‘ri keladi!») is lifted and quicker, a question a little lifted, the
+ * explanations calmer; short pauses go between sentences. Base pitch/rate come from TTS_PITCH / TTS_RATE.
+ */
+export function moods(text: string): { s: string; mood: 'joy' | 'ask' | 'calm' }[] {
+  const parts = text.match(/[^.!?…]+[.!?…]*/g)?.map(x => x.trim()).filter(Boolean) ?? [text];
+  return parts.map(s => ({ s, mood: /!\s*$/.test(s) ? 'joy' : /\?\s*$/.test(s) ? 'ask' : 'calm' }));
+}
+const TONE = { joy: { p: 10, r: 8, v: 'loud' }, ask: { p: 6, r: 2, v: 'medium' }, calm: { p: -2, r: -3, v: 'medium' } } as const;
 
 export function ssml(text: string, lang: Lang, voice: string): string {
-  const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
-  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${LOCALE[lang]}"><voice name="${voice}"><prosody rate="${RATE}" pitch="${PITCH}">${esc}</prosody></voice></speak>`;
+  const body = moods(text).map(({ s, mood }) => {
+    const t = TONE[mood];
+    return `<prosody pitch="${sign(pct(PITCH) + t.p)}" rate="${sign(pct(RATE) + t.r)}" volume="${t.v}">${esc(s)}</prosody>`;
+  }).join('<break time="280ms"/>');
+  return `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${LOCALE[lang]}"><voice name="${voice}">${body}</voice></speak>`;
 }
 
 export class Tts {

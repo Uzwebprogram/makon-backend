@@ -30,6 +30,10 @@ test('tts: SSML escapes the text and names the voice; the cache key depends on v
   assert.match(x, /xml:lang="uz-UZ"/);
   assert.match(x, /<voice name="uz-UZ-SardorNeural">/);
   assert.match(x, /2 xonali &lt;yangi&gt; &amp; &quot;arzon&quot;/);
+  const y = ssml('Mana bu sizga to‘g‘ri keladi! Narx bozor darajasida. Yana?', 'uz', 'v');
+  assert.equal((y.match(/<prosody/g) ?? []).length, 3);
+  assert.equal((y.match(/<break/g) ?? []).length, 2);
+  assert.match(y, /pitch="\+22%" rate="\+14%" volume="loud">Mana bu/);
   assert.equal(ttsKey('a', 'salom'), ttsKey('a', 'salom'));
   assert.notEqual(ttsKey('a', 'salom'), ttsKey('b', 'salom'));
 });
