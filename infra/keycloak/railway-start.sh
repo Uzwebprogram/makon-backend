@@ -40,10 +40,31 @@ harden() {
         -s quickLoginCheckMilliSeconds=1000 -s eventsEnabled=true -s adminEventsEnabled=true \
         && "$kc" update realms/makon-staff --config "$cfg" -s bruteForceProtected=true -s failureFactor=5 -s permanentLockout=false \
         && echo "keycloak hardening applied (master + makon-staff brute force protection)" || echo "keycloak hardening failed"
+      remember_device "$kc" "$cfg"
       rm -f "$cfg"; return
     fi
   done
   echo "keycloak hardening skipped: bootstrap admin login failed (password changed?)"
+}
+# "Remember device" in the admin panel signs in with scope offline_access: a Keycloak offline session that survives
+# browser restarts and idle time, for STAFF_REMEMBER_DAYS (default 30) at most. An existing realm doesn't get these
+# from the realm file (a re-import would wipe users), so they are applied here on every start.
+remember_device() {
+  local kc=$1 cfg=$2 secs=$(( ${STAFF_REMEMBER_DAYS:-30} * 86400 )) cid sid
+  cid=$("$kc" get clients -r makon-staff --config "$cfg" -q clientId=makon-admin --fields id --format csv --noquotes 2>/dev/null | head -1)
+  sid=$("$kc" get client-scopes -r makon-staff --config "$cfg" --fields id,name --format csv --noquotes 2>/dev/null | awk -F, '$2=="offline_access"{print $1; exit}')
+  if [ -n "$cid" ] && [ -n "$sid" ] \
+    && "$kc" update realms/makon-staff --config "$cfg" -s offlineSessionIdleTimeout="$secs" \
+         -s offlineSessionMaxLifespanEnabled=true -s offlineSessionMaxLifespan="$secs" \
+    && "$kc" update "clients/$cid/optional-client-scopes/$sid" -r makon-staff --config "$cfg" \
+    && for r in ADMIN MODERATOR ANALYST MARKETER SUPPORT FINANCE; do
+         # every staff role carries offline_access (the first admin was imported without the realm's default roles)
+         "$kc" add-roles -r makon-staff --config "$cfg" --rname "$r" --rolename offline_access || ! break
+       done; then
+    echo "remember device: offline sessions for ${STAFF_REMEMBER_DAYS:-30} days"
+  else
+    echo "remember device setup failed (client makon-admin or scope offline_access not found)"
+  fi
 }
 [ "${KC_HARDEN:-on}" = off ] || harden &
 
