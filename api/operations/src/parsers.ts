@@ -19,8 +19,10 @@ const COUNTERS = ['pages', 'requests', 'found', 'created', 'reposts', 'updated',
 const n = (x: Record<string, unknown>) => ({ ...x, id: Number(x.id), ...(x.parser_id ? { parser_id: Number(x.parser_id) } : {}) });
 
 async function reapStale(pool: Pool) {
-  await pool.query(`UPDATE operations.parser_run SET status = 'failed', finished_at = heartbeat_at,
-      error_sample = coalesce(error_sample, 'Обработчик перестал отвечать (перезапуск сервера?)')
+  // A run whose worker stopped reporting was cut off by a server restart (deploy), not by the site:
+  // mark it 'stopped', so one deploy does not paint a healthy parser «С ошибками» for a day.
+  await pool.query(`UPDATE operations.parser_run SET status = 'stopped', finished_at = heartbeat_at,
+      error_sample = coalesce(error_sample, 'Прерван: сервер парсеров перезапускался')
     WHERE status = 'running' AND heartbeat_at < now() - ${STALE}`);
 }
 
