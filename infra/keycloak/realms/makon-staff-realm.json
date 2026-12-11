@@ -14,6 +14,9 @@
   "duplicateEmailsAllowed": false,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 36000,
+  "offlineSessionIdleTimeout": 2592000,
+  "offlineSessionMaxLifespanEnabled": true,
+  "offlineSessionMaxLifespan": 2592000,
   "bruteForceProtected": true,
   "permanentLockout": false,
   "failureFactor": 5,
@@ -111,7 +114,9 @@
         "email",
         "web-origins"
       ],
-      "optionalClientScopes": [],
+      "optionalClientScopes": [
+        "offline_access"
+      ],
       "protocolMappers": [
         {
           "name": "admin api audience",
@@ -160,7 +165,8 @@
       "enabled": true,
       "emailVerified": true,
       "realmRoles": [
-        "ADMIN"
+        "ADMIN",
+        "default-roles-makon-staff"
       ],
       "requiredActions": [],
       "credentials": [
