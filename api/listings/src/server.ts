@@ -208,10 +208,12 @@ r.get('/v1/listings/:id', async c => {
   return ok({
     ...(await card(row, c.lang, fav)),
     // A realtor's listing is handled by our realtor: their contacts in the text are masked.
-    description: row.agent_name ? maskContacts(row.description) : row.description, has_contact: row.has_contact, contact_revealed: Boolean(revealed),
+    // Contacts in the text are shown only to the author and to a client who opened the contact (counted, capped
+    // per day), so the catalogue can't be harvested for phone numbers by just reading listings.
+    description: row.agent_name || !(own || revealed) ? maskContacts(row.description) : row.description, has_contact: row.has_contact, contact_revealed: Boolean(revealed),
     agent: row.agent_name ? { name: row.agent_name, photo: row.agent_photo } : null, own,
     history: posts.map(p => ({ posted_at: p.posted_at, price_usd: p.price_usd })),
-    original_post: posts[0] ? (row.agent_name ? maskContacts(posts[0].text) : posts[0].text) : null,
+    original_post: posts[0] ? (row.agent_name || !(own || revealed) ? maskContacts(posts[0].text) : posts[0].text) : null,
     thresholds: { good_pct: GOOD_PCT, warn_pct: WARN_PCT },
   });
 });
@@ -220,11 +222,21 @@ r.get('/v1/listings/:id', async c => {
  * The contact a client gets for a listing: our realtor for realtor listings, the owner's own otherwise. With
  * `reveal` the opening is recorded (counted in stats). Null when the listing is gone.
  */
-async function contactOf(id: number, who: string, reveal: boolean) {
+const REVEALS_PER_DAY = integer('CONTACT_REVEALS_PER_DAY', 40, 1, 100000);
+async function contactOf(id: number, who: string, reveal: boolean, capped = false) {
   const row = (await pool.query(`SELECT l.contact_phone, l.contact_tg, l.owner_kind, a.name AS agent_name, a.phone AS agent_phone, a.telegram AS agent_tg
     FROM listings.listing l LEFT JOIN listings.agent a ON a.id = l.agent_id AND a.active WHERE l.id = $1 AND l.status = 'active'`, [id])).rows[0];
   if (!row) return null;
   if (reveal) {
+    // A new contact counts against the daily cap: real clients open a handful, a scraper opens hundreds.
+    const seen = (await pool.query(`SELECT 1 FROM listings.contact_reveal WHERE account_id = $1 AND listing_id = $2`, [who, id])).rowCount;
+    if (!seen && capped) {
+      const today = (await pool.query(`SELECT count(*)::int AS n FROM listings.contact_reveal WHERE account_id = $1 AND created_at > now() - interval '24 hours'`, [who])).rows[0].n as number;
+      if (today >= REVEALS_PER_DAY) {
+        log('warn', 'contact reveal cap reached', { account_id: who, listing_id: id, today });
+        throw new Fail('RATE_LIMITED');
+      }
+    }
     const fresh = await pool.query(`INSERT INTO listings.contact_reveal (account_id, listing_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [who, id]);
     if (fresh.rowCount) await bump(pool, id, 'contacts');
   }
@@ -234,7 +246,7 @@ async function contactOf(id: number, who: string, reveal: boolean) {
 }
 r.post('/v1/listings/:id/contact', async c => {
   const who = customer(c.who);
-  const contact = await contactOf(idParam(c.params.id), who, true);
+  const contact = await contactOf(idParam(c.params.id), who, true, true);
   if (!contact) throw new Fail('NOT_FOUND');
   return ok(contact);
 });

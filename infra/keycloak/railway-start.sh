@@ -25,4 +25,26 @@ if [ -f /opt/keycloak/data/h2/keycloakdb.mv.db ] && [ "$(cat "$MARK" 2>/dev/null
   /opt/keycloak/bin/kc.sh import --optimized --dir /opt/keycloak/data/import --override true
 fi
 echo "$REALM_REV" > "$MARK"
+
+# Settings that a realm file import can't give the master realm (where the bootstrap admin kcadmin lives): by default
+# it has no brute force protection, so its password could be guessed at /realms/master without limit. Applied on
+# every start once Keycloak answers; never blocks the start. KC_HARDEN=off skips it.
+harden() {
+  local kc=/opt/keycloak/bin/kcadm.sh cfg=/tmp/kcadm.config i
+  for i in $(seq 1 60); do
+    sleep 5
+    if "$kc" config credentials --config "$cfg" --server "http://127.0.0.1:${KC_HTTP_PORT}" --realm master \
+        --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD" >/dev/null 2>&1; then
+      "$kc" update realms/master --config "$cfg" -s bruteForceProtected=true -s failureFactor=5 -s permanentLockout=false \
+        -s waitIncrementSeconds=60 -s maxFailureWaitSeconds=900 -s maxDeltaTimeSeconds=43200 -s minimumQuickLoginWaitSeconds=60 \
+        -s quickLoginCheckMilliSeconds=1000 -s eventsEnabled=true -s adminEventsEnabled=true \
+        && "$kc" update realms/makon-staff --config "$cfg" -s bruteForceProtected=true -s failureFactor=5 -s permanentLockout=false \
+        && echo "keycloak hardening applied (master + makon-staff brute force protection)" || echo "keycloak hardening failed"
+      rm -f "$cfg"; return
+    fi
+  done
+  echo "keycloak hardening skipped: bootstrap admin login failed (password changed?)"
+}
+[ "${KC_HARDEN:-on}" = off ] || harden &
+
 exec /opt/keycloak/bin/kc.sh start --optimized --import-realm

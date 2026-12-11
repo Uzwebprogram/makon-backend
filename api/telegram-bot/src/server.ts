@@ -270,15 +270,20 @@ r.post('/v1/telegram/webhook', async c => {
   const msg = update.message as { chat?: { id: number; type?: string }; text?: string; from?: { id: number; language_code?: string } } | undefined;
   if (msg?.chat?.id && typeof msg.text === 'string') {
     const lang = langOf(msg.from?.language_code);
-    if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${await startText(lang)}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
-    else if (msg.text.startsWith('/cabinet') && cabinetUrl) await tg('sendMessage', { chat_id: msg.chat.id, text: T.cabinet[lang], reply_markup: { inline_keyboard: [[{ text: T.openCabinet[lang], web_app: { url: cabinetUrl } }]] } });
-    else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${T.help[lang]}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
-    else if (msg.text.startsWith('/new')) {
-      await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${msg.from?.id ?? msg.chat.id}` } }).catch(() => {});
-      await tg('sendMessage', { chat_id: msg.chat.id, text: T.aiReset[lang] });
-    } else if (!msg.text.startsWith('/') && (msg.chat.type ?? 'private') === 'private' && msg.text.trim().length >= 2) {
-      // a question in plain words: the AI advisor answers in the background (it takes a few seconds)
-      advise(msg.chat.id, msg.from?.id ?? msg.chat.id, lang, msg.text).catch(err => log('warn', 'advisor reply failed', { error: String(err) }));
+    // a reply Telegram refused must not fail the webhook: a 5xx makes Telegram resend the same update again and again
+    try {
+      if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${await startText(lang)}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
+      else if (msg.text.startsWith('/cabinet') && cabinetUrl) await tg('sendMessage', { chat_id: msg.chat.id, text: T.cabinet[lang], reply_markup: { inline_keyboard: [[{ text: T.openCabinet[lang], web_app: { url: cabinetUrl } }]] } });
+      else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${T.help[lang]}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
+      else if (msg.text.startsWith('/new')) {
+        await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${msg.from?.id ?? msg.chat.id}` } }).catch(() => {});
+        await tg('sendMessage', { chat_id: msg.chat.id, text: T.aiReset[lang] });
+      } else if (!msg.text.startsWith('/') && (msg.chat.type ?? 'private') === 'private' && msg.text.trim().length >= 2) {
+        // a question in plain words: the AI advisor answers in the background (it takes a few seconds)
+        advise(msg.chat.id, msg.from?.id ?? msg.chat.id, lang, msg.text).catch(err => log('warn', 'advisor reply failed', { error: String(err) }));
+      }
+    } catch (err) {
+      log('warn', 'bot reply failed', { chat_id: msg.chat.id, command: msg.text.startsWith('/') ? msg.text.split(/\s/)[0].slice(0, 32) : null, error: String(err) });
     }
   }
   return ok({ ok: true });
@@ -353,10 +358,17 @@ const server = serve({ port: integer('PORT', 3500, 1, 65535), router: r, interna
 
 // Register the webhook and the menu button that opens the mini-app, when configured.
 if (token && webhookUrl && webhookSecret) {
-  tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false })
-    .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Makon', web_app: { url: miniAppUrl } } }))
-    .then(() => log('info', 'webhook registered', { url: webhookUrl }))
-    .catch(err => log('error', 'webhook registration failed', { error: String(err) }));
+  // Telegram sometimes does not answer right at start-up: try a few times before giving up
+  const register = (attempt: number): Promise<void> =>
+    tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false })
+      .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Makon', web_app: { url: miniAppUrl } } }))
+      .then(() => log('info', 'webhook registered', { url: webhookUrl, attempt }))
+      .catch(err => {
+        if (attempt >= 5) { log('error', 'webhook registration failed', { error: String(err), attempt }); return; }
+        log('warn', 'webhook registration retry', { error: String(err), attempt });
+        return new Promise<void>(res => setTimeout(res, attempt * 5000)).then(() => register(attempt + 1));
+      });
+  void register(1);
 } else {
   log('info', 'bot in log mode or webhook not configured', { has_token: Boolean(token), has_webhook: Boolean(webhookUrl) });
 }

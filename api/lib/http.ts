@@ -273,6 +273,8 @@ export function serve(o: ServeOptions): http.Server {
       const f = err instanceof Fail ? err : null;
       const code = f?.code ?? ((err as { code?: string })?.code === '23505' ? 'ALREADY_EXISTS' : 'INTERNAL_ERROR');
       if (!f && code === 'INTERNAL_ERROR') log('error', 'unhandled', { request_id: requestId, path, error: String((err as Error)?.stack ?? err) });
+      // expected 5xx (an upstream down, Telegram refused…) were not logged at all, so a 503 left no trace
+      else if (ERRORS[code].status >= 500) log('warn', 'request failed', { request_id: requestId, path, code, details: f?.details ?? null });
       const headers: Record<string, string> = { ...base };
       if (f?.retryAfter !== undefined) headers['Retry-After'] = String(f.retryAfter);
       if (!res.headersSent) send(res, ERRORS[code].status, errorBody(code, lang, requestId, f?.details), headers);
