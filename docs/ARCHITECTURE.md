@@ -35,6 +35,13 @@
 - **Сотрудники**: админ-панель входит в Keycloak (Authorization Code + PKCE, клиент `makon-admin`). Gateway проверяет RS256-токен по JWKS realm `makon-staff` и аудиторию `makon-admin-api`. Роли: ADMIN, MODERATOR, ANALYST, MARKETER, SUPPORT, FINANCE. Каждый сервис сам проверяет роль на каждом запросе; меню панели только скрывает недоступное.
 - **Внутренние вызовы**: заголовок `X-Internal-Token`; маршруты `/internal/v1/*` наружу не публикуются.
 
+### Защита от парсинга и перебора
+
+- Каталог (`/v1/listings`, `/v1/listings/:id`, `/v1/search`, `/v1/collections`, `/v1/banners`) доступен только с клиентским токеном; без входа открыт лишь справочник районов `/v1/districts`.
+- Лимиты в gateway работают и без Redis (счётчики в памяти одного экземпляра): анонимно `RATE_LIMIT_IP_PER_MINUTE` (300) с IP, вход `POST /v1/auth/*` `RATE_LIMIT_AUTH_IP_PER_MINUTE` (120) с IP, чтение каталога `RATE_LIMIT_CATALOGUE_PER_HOUR` (600) на аккаунт, плюс прежний поминутный лимит на аккаунт. Ответ 429 с `Retry-After`.
+- Телефоны, @ники и ссылки в тексте объявления (`description`, `original_post`) скрыты, пока клиент не открыл контакт этого объявления (автору видно всё). Новых контактов в сутки на аккаунт: `CONTACT_REVEALS_PER_DAY` (40); повторное открытие не считается.
+- Keycloak: при каждом старте `railway-start.sh` включает защиту от перебора паролей в realm `master` (там bootstrap-админ) и `makon-staff`; `KC_HARDEN=off` отключает.
+
 ## События
 
 Транзакционный outbox: запись события в той же транзакции, что и изменение, отдельный цикл отправляет её с повторами (exponential backoff, `FOR UPDATE SKIP LOCKED`). Получатель хранит id события в inbox, повтор не обрабатывается дважды.

@@ -7,6 +7,7 @@ import { log } from '../../lib/log.ts';
 import { InvalidToken as InvalidClientToken, loadKey, verifyClientToken } from '../../lib/token.ts';
 import { InvalidToken, Jwks, verifyStaffToken } from './jwks.ts';
 import { acceptUpload, MAX_UPLOAD, pruneImageCache, serveImage } from './img.ts';
+import { isCatalogueRead, MemoryWindows, retryAfter } from './ratelimit.ts';
 import { findRoute, type Auth, type Route, type Upstream } from './routes.ts';
 import { SessionCheck } from './sessions.ts';
 
@@ -37,6 +38,10 @@ const config = {
   // A feed page shows dozens of photos, so images get their own, larger per-IP budget.
   imgPerIp: integer('RATE_LIMIT_IMG_PER_MINUTE', 1500, 1, 1_000_000),
   uploadsPerSubject: integer('RATE_LIMIT_UPLOADS_PER_MINUTE', 20, 1, 1000),
+  // catalogue reads per signed-in client per hour (anti-scraping; a person reads a few hundred cards a day)
+  cataloguePerHour: integer('RATE_LIMIT_CATALOGUE_PER_HOUR', 600, 1, 1_000_000),
+  // sign-in attempts per IP per minute (Telegram sign-in, cabinet code requests)
+  authPerIp: integer('RATE_LIMIT_AUTH_IP_PER_MINUTE', 120, 1, 1_000_000),
   // how long "this cabinet session is alive / revoked" is remembered
   sessionCacheMs: integer('WEB_SESSION_CHECK_CACHE_SECONDS', 15, 0, 300) * 1000,
 };
@@ -66,14 +71,22 @@ function clientIp(req: IncomingMessage): string {
   return ip;
 }
 
-/** Fixed one-minute windows in Redis. If Redis is down requests pass: availability over strictness. */
-async function limit(key: string, max: number): Promise<void> {
-  if (!redis?.isReady) return;
-  const window = Math.floor(Date.now() / 60000);
+const memory = new MemoryWindows();
+/**
+ * Fixed windows (one minute unless said otherwise): in Redis when configured, else in this process's memory.
+ * If Redis is configured but down, requests pass: availability over strictness.
+ */
+async function limit(key: string, max: number, seconds = 60): Promise<void> {
+  if (!redis) {
+    if (memory.hit(key, seconds) > max) throw new Fail('RATE_LIMITED', {}, retryAfter(seconds));
+    return;
+  }
+  if (!redis.isReady) return;
+  const window = Math.floor(Date.now() / (seconds * 1000));
   try {
-    const k = `rl:${key}:${window}`;
-    const [count] = await redis.multi().incr(k).expire(k, 70).exec() as unknown as [number, number];
-    if (Number(count) > max) throw new Fail('RATE_LIMITED', {}, Math.max(1, 60 - Math.floor((Date.now() / 1000) % 60)));
+    const k = `rl:${key}:${seconds}:${window}`;
+    const [count] = await redis.multi().incr(k).expire(k, seconds + 10).exec() as unknown as [number, number];
+    if (Number(count) > max) throw new Fail('RATE_LIMITED', {}, retryAfter(seconds));
   } catch (err) {
     if (err instanceof Fail) throw err;
     log('warn', 'rate limit skipped', { error: String(err) });
@@ -248,8 +261,12 @@ const server = http.createServer(async (req, res) => {
     }
     const route = findRoute(path);
     if (!route) throw new Fail('NOT_FOUND');
-    await limit('ip:' + clientIp(req), config.perIp);
     const identity = await authenticate(req, route.auth);
+    // Signed-in callers are limited per account (in authenticate) and the per-IP budget is for anonymous calls:
+    // many people share one mobile carrier IP (CGNAT). Telegram's webhook calls come from a few IPs and are not limited.
+    if (!identity['x-account-id'] && !identity['x-staff-id'] && route.upstream !== 'bot') await limit('ip:' + clientIp(req), config.perIp);
+    if (route.auth === 'none' && /^\/v1\/auth\//.test(path) && req.method === 'POST') await limit('auth:' + clientIp(req), config.authPerIp);
+    if (identity['x-account-id'] && isCatalogueRead(req.method ?? 'GET', path)) await limit('cat:' + identity['x-account-id'], config.cataloguePerHour, 3600);
     if (!config.upstreams[route.upstream]) throw new Fail('SERVICE_UNAVAILABLE');
     await proxy(req, res, route, identity, requestId, lang);
     // sessions revoked through us take effect at once here (other gateway instances: within the cache time)

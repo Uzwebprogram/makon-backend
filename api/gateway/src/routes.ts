@@ -28,7 +28,10 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/admin\/ai\/extract$/, upstream: 'pipeline', auth: 'staff' },
   { prefix: /^\/v1\/admin\/ai\/usage$/, upstream: 'operations', auth: 'staff' },
   // Listings
-  { prefix: /^\/v1\/(listings|districts|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'optional' },
+  // The catalogue is for signed-in clients only (the mini-app always signs in with Telegram first): an anonymous
+  // script cannot walk it, and each account has an hourly read budget in the gateway. Districts stay public (cabinet).
+  { prefix: /^\/v1\/districts$/, upstream: 'listings', auth: 'none' },
+  { prefix: /^\/v1\/(listings|search|collections|banners)(\/|$)/, upstream: 'listings', auth: 'client' },
   { prefix: /^\/v1\/admin\/(collections|banners)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/me\/favorites(\/|$)/, upstream: 'listings', auth: 'client' },
   { prefix: /^\/v1\/me\/listings(\/|$)/, upstream: 'listings', auth: 'client' },
