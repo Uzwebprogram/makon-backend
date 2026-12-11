@@ -27,15 +27,34 @@ test('markdown is stripped for Telegram plain text', () => {
 test('tts: SSML escapes the text and names the voice; the cache key depends on voice and text', async () => {
   const { ssml, ttsKey } = await import('../src/ai/tts.ts');
   const x = ssml('2 xonali <yangi> & "arzon"', 'uz', 'uz-UZ-SardorNeural');
-  assert.match(x, /xml:lang="uz-UZ"/);
   assert.match(x, /<voice name="uz-UZ-SardorNeural">/);
   assert.match(x, /2 xonali &lt;yangi&gt; &amp; &quot;arzon&quot;/);
-  const y = ssml('Mana bu sizga to‘g‘ri keladi! Narx bozor darajasida. Yana?', 'uz', 'v');
-  assert.equal((y.match(/<prosody/g) ?? []).length, 3);
-  assert.equal((y.match(/<break/g) ?? []).length, 2);
-  assert.match(y, /pitch="\+22%" rate="\+14%" volume="loud">Mana bu/);
+  assert.match(ssml('Mana bu!', 'uz', 'v', 'joy'), /pitch="\+22%" rate="\+14%" volume="loud">Mana bu!/);
   assert.equal(ttsKey('a', 'salom'), ttsKey('a', 'salom'));
   assert.notEqual(ttsKey('a', 'salom'), ttsKey('b', 'salom'));
+});
+
+test('tts: speech is cut into reusable phrases; only the last phrase keeps ! or ?', async () => {
+  const { segments } = await import('../src/ai/tts.ts');
+  const g = segments('Mana bu sizga to‘g‘ri keladi! 2 xonali, siz qidirgandek. Oyiga 550 dollar: Yunusobod — metro yonida.');
+  const say = g.filter(x => x.kind === 'say').map(x => (x as { text: string }).text);
+  assert.deepEqual(say, ['Mana bu sizga to‘g‘ri keladi!', '2 xonali', 'siz qidirgandek', 'Oyiga 550 dollar', 'Yunusobod', 'metro yonida']);
+  const pauses = g.filter(x => x.kind === 'pause').map(x => (x as { ms: number }).ms);
+  assert.deepEqual(pauses, [260, 120, 260, 120, 120]);
+  // the same phrase in another flat's sentence is the same cache entry
+  const other = segments('3 xonali kvartira. 2 xonali, siz qidirgandek.').filter(x => x.kind === 'say').map(x => (x as { text: string }).text);
+  assert.ok(other.includes('siz qidirgandek'));
+});
+
+test('tts: phrases naming a flat (numbers, places) are tied to the listing, general ones are shared', async () => {
+  const { specific, FIXED, segments } = await import('../src/ai/tts.ts');
+  assert.equal(specific('Oyiga 550 dollar'), true);
+  assert.equal(specific('Yunusobod'), true);
+  assert.equal(specific('siz qidirgandek'), false);
+  assert.equal(specific('Narx bozor darajasida'), false);
+  assert.equal(specific('Mana bu sizga to‘g‘ri keladi!'), false);
+  // fixed lines are made once at start-up: none of their phrases may be flat-specific, apart from the room counts (pinned, so never removed)
+  for (const line of FIXED.uz) for (const g of segments(line)) if (g.kind === 'say' && !/^\d xonali/.test(g.text)) assert.equal(specific(g.text), false, g.text);
 });
 
 test('tts: only characters past the free monthly allowance are paid', async () => {
