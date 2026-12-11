@@ -44,7 +44,10 @@ const config = {
   authPerIp: integer('RATE_LIMIT_AUTH_IP_PER_MINUTE', 120, 1, 1_000_000),
   // how long "this cabinet session is alive / revoked" is remembered
   sessionCacheMs: integer('WEB_SESSION_CHECK_CACHE_SECONDS', 15, 0, 300) * 1000,
+  // public price map reads per IP per minute (the site makes one call per filter change; the answer is cached)
+  publicPerIp: integer('RATE_LIMIT_PUBLIC_IP_PER_MINUTE', 60, 1, 1_000_000),
 };
+const PUBLIC_PATH = /^\/v1\/public\//;
 const jwks = new Jwks(config.keycloak.certs);
 const sessions = new SessionCheck(async sid => {
   const r = await fetch(`${config.upstreams.accounts}/internal/v1/web-sessions/${sid}`, { headers: { 'x-internal-token': config.internalToken }, signal: AbortSignal.timeout(3000) });
@@ -141,8 +144,14 @@ async function authenticate(req: IncomingMessage, auth: Auth): Promise<Record<st
   }
 }
 
-function cors(req: IncomingMessage, res: ServerResponse): boolean {
+function cors(req: IncomingMessage, res: ServerResponse, path: string): boolean {
   const origin = req.headers.origin;
+  // The public price map is read by the marketing site (and may be embedded by media): any origin, GET only, no credentials.
+  if (PUBLIC_PATH.test(path) && typeof origin === 'string') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Retry-After');
+    return true;
+  }
   if (typeof origin !== 'string' || !config.corsOrigins.includes(origin)) return false;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin, Accept-Language');
@@ -226,7 +235,7 @@ const server = http.createServer(async (req, res) => {
   const lang = negotiate(typeof req.headers['accept-language'] === 'string' ? req.headers['accept-language'] : undefined);
   const path = new URL(req.url ?? '/', 'http://localhost').pathname;
   if (path === '/healthz') { res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":"ok"}'); return; }
-  const allowed = cors(req, res);
+  const allowed = cors(req, res, path);
   if (req.method === 'OPTIONS') {
     if (allowed) {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE');
@@ -265,6 +274,10 @@ const server = http.createServer(async (req, res) => {
     // Signed-in callers are limited per account (in authenticate) and the per-IP budget is for anonymous calls:
     // many people share one mobile carrier IP (CGNAT). Telegram's webhook calls come from a few IPs and are not limited.
     if (!identity['x-account-id'] && !identity['x-staff-id'] && route.upstream !== 'bot') await limit('ip:' + clientIp(req), config.perIp);
+    if (PUBLIC_PATH.test(path)) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new Fail('NOT_FOUND');
+      await limit('pub:' + clientIp(req), config.publicPerIp);
+    }
     if (route.auth === 'none' && /^\/v1\/auth\//.test(path) && req.method === 'POST') await limit('auth:' + clientIp(req), config.authPerIp);
     if (identity['x-account-id'] && isCatalogueRead(req.method ?? 'GET', path)) await limit('cat:' + identity['x-account-id'], config.cataloguePerHour, 3600);
     if (!config.upstreams[route.upstream]) throw new Fail('SERVICE_UNAVAILABLE');

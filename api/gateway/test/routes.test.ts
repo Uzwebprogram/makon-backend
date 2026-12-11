@@ -13,6 +13,9 @@ test('admin routes need a staff (Keycloak) token, client routes a client token',
   assert.equal(findRoute('/v1/districts')?.auth, 'none');
   assert.equal(findRoute('/v1/districts/prices')?.auth, 'client');
   assert.equal(findRoute('/v1/listings/pins')?.auth, 'client');
+  // the public price map: aggregates only, no token; nothing else under /v1/public
+  assert.equal(findRoute('/v1/public/hex-prices')?.auth, 'none');
+  assert.equal(findRoute('/v1/public/listings'), undefined);
   assert.equal(findRoute('/v1/auth/telegram')?.auth, 'none');
   assert.equal(findRoute('/v1/telegram/webhook')?.upstream, 'bot');
 });
