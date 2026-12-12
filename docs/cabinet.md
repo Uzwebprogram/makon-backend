@@ -41,8 +41,12 @@
 - Удалённые (`hidden_reason = 'deleted'`) не входят в списки и статистику (избранное, контакты, графики).
 
 ## Предложения на запросы (radar)
-`POST /v1/requests/:id/offers {listing_id}` принимает только своё объявление (listings проверяет автора) — иначе `403 FORBIDDEN`,
-`details.reason = "not_own_listing"`. В `GET /v1/me/sent-offers` контакт клиента (`telegram`, `phone`, `name`) есть только у предложений
+`POST /v1/requests/:id/offers {listing_id | listing_ids[], message?}` принимает только свои объявления (listings проверяет автора) — иначе `403 FORBIDDEN`,
+`details.reason = "not_own_listing"`. За раз до 5 квартир (`listing_ids`): каждая становится отдельным предложением (как подборка Makon),
+уже предложенные этим отправителем пропускаются (`skipped`), если все уже предложены — `409`. Квота на день должна покрыть всю пачку,
+иначе `429 OFFER_QUOTA_EXCEEDED` с `details.left`. Клиенту уходит один пост в Telegram в формате подборки Makon (фото, карточка или список),
+с пометкой «Риелтор»/«Хозяин» и кнопкой «Предложения». Ответ: `{id, ids, count, skipped, from_kind}`.
+Своё объявление может нести точку на карте: `lat`, `lng` (оба или ни одного, в пределах Ташкента), карточка тогда отдаёт `geo.exact = true`. В `GET /v1/me/sent-offers` контакт клиента (`telegram`, `phone`, `name`) есть только у предложений
 со статусом `open`; контакты берутся одним запросом `POST /internal/v1/accounts/lookup` (поле `contact_phone`).
 
 ## Агентства (accounts, `/v1/me/agency*`)

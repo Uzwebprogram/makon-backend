@@ -5,6 +5,7 @@ import { callService } from '../../lib/internal.ts';
 import { enqueue } from '../../lib/outbox.ts';
 import { idParam, int, num, oneOf, only, qOne, reqStr, str, strList } from '../../lib/valid.ts';
 import { phoneHash } from './ingest.ts';
+import { pinFields } from './pin.ts';
 import { recompute } from './market.ts';
 
 /**
@@ -25,7 +26,7 @@ const MOD = ['MODERATOR'];
 type Card = (row: Record<string, any>, lang: Lang, fav: Set<number>) => Promise<Record<string, unknown>>;
 type Author = { id: string; kind: string; status: string; phone: string | null; username: string | null };
 
-const FIELDS = ['deal', 'rooms', 'area', 'floor', 'floors', 'price_usd', 'district_id', 'landmark', 'commission_pct', 'description', 'photos'];
+const FIELDS = ['deal', 'rooms', 'area', 'floor', 'floors', 'price_usd', 'district_id', 'landmark', 'commission_pct', 'description', 'photos', 'lat', 'lng'];
 
 function fields(b: Record<string, unknown>, partial: boolean, realtor: boolean) {
   only(b, FIELDS);
@@ -43,6 +44,8 @@ function fields(b: Record<string, unknown>, partial: boolean, realtor: boolean) 
   if (has('description')) out.description = str(b, 'description', { max: 4000, optional: true })?.trim() ?? '';
   // Only photos uploaded through the gateway (POST /v1/me/photos): no links to outside sites.
   if (has('photos')) out.photos = strList(b, 'photos', { maxItems: 10, max: 60, optional: true, pattern: UPLOAD }) ?? [];
+  // the exact point the author picked on the map (cards then show the flat there, not at the district centre)
+  Object.assign(out, pinFields(b, partial));
   if (out.floor != null && out.floors != null && (out.floor as number) > (out.floors as number)) throw new Fail('VALIDATION_ERROR', { field: 'floor' });
   return out;
 }
@@ -97,10 +100,10 @@ export function registerMine(r: Router, pool: Pool, o: { card: Card; accountsUrl
       const n = Number((await db.query(`SELECT count(*) FROM listings.listing WHERE author_id = $1 AND status <> 'archived'`, [a.id])).rows[0].count);
       if (n >= (realtor ? REALTOR_LIMIT : OWNER_LIMIT)) throw new Fail('REQUEST_LIMIT_REACHED', { limit: realtor ? REALTOR_LIMIT : OWNER_LIMIT, realtor });
       const id = Number((await db.query(`INSERT INTO listings.listing (status, deal, rooms, area, floor, floors, price_usd, district_id, landmark, owner_kind, commission_pct,
-          description, photos, contact_phone, contact_tg, phone_hash, author_id, moderation, confirmed_at)
-        VALUES ('hidden', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'pending', now()) RETURNING id`,
+          description, photos, contact_phone, contact_tg, phone_hash, author_id, moderation, confirmed_at, lat, lng)
+        VALUES ('hidden', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'pending', now(), $17, $18) RETURNING id`,
         [f.deal, f.rooms, f.area, f.floor, f.floors, f.price_usd, f.district_id, f.landmark, realtor ? 'realtor' : 'verified', f.commission_pct,
-          f.description, f.photos, a.phone, a.username, phoneHash(a.phone), a.id])).rows[0].id);
+          f.description, f.photos, a.phone, a.username, phoneHash(a.phone), a.id, f.lat, f.lng])).rows[0].id);
       await recompute(db, id);
       await audit(db, S, c, 'listing.own_create', 'listing', id, { kind: a.kind });
       return ok(await one(db, a.id, c.lang, id), 201);

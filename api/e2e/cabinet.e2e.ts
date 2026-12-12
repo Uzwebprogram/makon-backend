@@ -374,6 +374,14 @@ test('client requests feed and offers from the cabinet', async () => {
   const own = await call('POST', '/v1/me/listings', { deal: 'rent', rooms: 2, price_usd: 520, district_id: districts[0].id }, web.access_token);
   const withListing = await call('POST', `/v1/requests/${req.json.id}/offers`, { listing_id: own.json.id }, web.access_token);
   assert.equal(withListing.status, 201, JSON.stringify(withListing.json));
+  // several own flats at once (exact pin on the map); the one already offered is skipped, not sent twice
+  const pinned = await call('POST', '/v1/me/listings', { deal: 'rent', rooms: 2, price_usd: 540, district_id: districts[0].id, lat: 41.311081, lng: 69.240562 }, web.access_token);
+  assert.equal(pinned.status, 201, JSON.stringify(pinned.json));
+  const batch = await call('POST', `/v1/requests/${req.json.id}/offers`, { listing_ids: [own.json.id, pinned.json.id], message: 'Ikkalasi ham bo‘sh' }, web.access_token);
+  assert.equal(batch.status, 201, JSON.stringify(batch.json));
+  assert.equal(batch.json.count, 1);
+  assert.deepEqual(batch.json.skipped, [own.json.id]);
+  assert.equal((await call('POST', `/v1/requests/${req.json.id}/offers`, { listing_ids: [own.json.id] }, web.access_token)).status, 409);
 
   const o = await call('POST', `/v1/requests/${req.json.id}/offers`, { message: 'Есть 2-комнатная' }, web.access_token);
   assert.equal(o.status, 201, JSON.stringify(o.json));
@@ -391,4 +399,5 @@ test('client requests feed and offers from the cabinet', async () => {
   await call('POST', `/v1/me/requests/${req.json.id}/close`, {}, client.token);
   await call('DELETE', `/v1/me/listings/${foreign.json.id}`, undefined, agent.token);
   await call('DELETE', `/v1/me/listings/${own.json.id}`, undefined, web.access_token);
+  await call('DELETE', `/v1/me/listings/${pinned.json.id}`, undefined, web.access_token);
 });
