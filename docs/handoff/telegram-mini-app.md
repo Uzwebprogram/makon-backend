@@ -22,7 +22,8 @@ Telegram открывает mini-app и шлёт webhook только по HTTPS
 | Переменная | Где | Значение |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | accounts, telegram-bot | токен из BotFather |
-| `TELEGRAM_BOT_USERNAME` | .env | username бота без @ (для ссылок в текстах) |
+| `TELEGRAM_BOT_USERNAME` | .env, telegram-bot | username бота без @ (для ссылок в текстах и подписи под постами; по умолчанию берётся из `TELEGRAM_APP_LINK`) |
+| `TELEGRAM_CHANNEL` | telegram-bot | необязательно: публичный канал Makon (`@имя`) для подписи под постами |
 | `TELEGRAM_WEBHOOK_URL` | telegram-bot | `https://<api>/v1/telegram/webhook` |
 | `TELEGRAM_WEBHOOK_SECRET` | telegram-bot | случайная строка (создаёт gen-env.sh) |
 | `MINI_APP_URL` | telegram-bot | `https://<домен mini-app>` |
