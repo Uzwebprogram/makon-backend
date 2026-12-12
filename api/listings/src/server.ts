@@ -124,7 +124,7 @@ function feedSql(q: URLSearchParams) {
   const complex = qInt(q, 'complex', 1, 1_000_000);
   if (complex) add('l.complex_id = $?', complex);
   if (f.pick === 'week') { add('l.market_delta_pct <= $?', GOOD_PCT); where.push(`l.owner_kind <> 'realtor'`, `l.suspicious = false`, `l.first_seen_at > now() - interval '14 days'`); }
-  // TZ: listings posted in Makon by owners/realtors rank above collected ones while the author keeps confirming them.
+  // TZ: listings posted in Kalito by owners/realtors rank above collected ones while the author keeps confirming them.
   const order = { new: `(l.author_id IS NOT NULL AND l.confirmed_at > now() - interval '${FRESH_DAYS} days') DESC, l.first_seen_at DESC, l.id DESC`, price_asc: 'l.price_usd ASC, l.id DESC', price_desc: 'l.price_usd DESC, l.id DESC', market: 'l.market_delta_pct ASC NULLS LAST, l.id DESC' }[f.pick === 'week' ? 'market' : f.sort];
   return { where: where.join(' AND '), args, order };
 }

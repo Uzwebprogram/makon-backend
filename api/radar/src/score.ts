@@ -72,7 +72,7 @@ export function scoreCard(r: Req, c: ScoredCard, nowMs = Date.now()): Score {
   return { score: Math.max(0, Math.min(100, s)), reasons: [...wished, ...reasons].slice(0, 4), blocked };
 }
 
-/** The short note on an auto offer: why Makon picked this flat. */
+/** The short note on an auto offer: why Kalito picked this flat. */
 export function offerNote(sc: Score): string {
-  return sc.reasons.length ? `Подобрано Makon по вашему Радару: ${sc.reasons.join(', ')}.` : 'Подобрано Makon по вашему Радару.';
+  return sc.reasons.length ? `Подобрано Kalito по вашему Радару: ${sc.reasons.join(', ')}.` : 'Подобрано Kalito по вашему Радару.';
 }

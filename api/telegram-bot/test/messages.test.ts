@@ -48,7 +48,7 @@ test('broadcast links: only our own cabinet origin is accepted, not a look-alike
 });
 
 test('agency notices are filled in the recipient language', () => {
-  assert.equal(fill('agencyInvite', 'ru', { agency: 'Makon Realty' }), 'Агентство «Makon Realty» приглашает вас в команду Makon. Принять приглашение можно в кабинете.');
+  assert.equal(fill('agencyInvite', 'ru', { agency: 'Kalito Realty' }), 'Агентство «Kalito Realty» приглашает вас в команду Kalito. Принять приглашение можно в кабинете.');
   assert.match(fill('agencyInvite', 'uz', { agency: 'X' }), /«X» agentligi/);
   assert.match(fill('agencyInvite', 'en', { agency: 'X' }), /The agency «X» invites you/);
   assert.match(fill('agencyJoined', 'ru', { name: 'Дилноза Юсупова' }), /^Дилноза Юсупова принял\(а\)/);
@@ -56,7 +56,7 @@ test('agency notices are filled in the recipient language', () => {
   assert.doesNotMatch(fill('agencyInvite', 'ru', {}), /\{/);
 });
 
-test('realtor offer: one flat gets the same card as Makon picks, marked as from a realtor', () => {
+test('realtor offer: one flat gets the same card as Kalito picks, marked as from a realtor', () => {
   const t = offerText('uz', [card({ owner_kind: 'realtor', commission_pct: 50 })], 'realtor_paid', '  Ertaga ko‘rsata olaman ');
   assert.match(t, /^🤝 Rieltor so‘rovingizga kvartira taklif qildi/);
   assert.ok(t.includes(cardText(card({ owner_kind: 'realtor', commission_pct: 50 }), 'uz')));
@@ -86,15 +86,15 @@ test('post signature: a link that opens this flat, then @channel and @bot; offse
   const body = cardText(card(), 'ru');
   const r = withFooter(body, 'ru', f, 'listing/7');
   assert.ok(r.text.startsWith(body + '\n\n👉 '));
-  assert.ok(r.text.endsWith('Открыть в Makon · @makon_uz · @makon_bot'));
+  assert.ok(r.text.endsWith('Открыть в Kalito · @makon_uz · @makon_bot'));
   assert.equal(r.entities.length, 1);
   const e = r.entities[0];
   assert.equal(e.url, 'https://t.me/makon_bot/app?startapp=listing_7');
-  assert.equal(r.text.slice(e.offset, e.offset + e.length), 'Открыть в Makon');
+  assert.equal(r.text.slice(e.offset, e.offset + e.length), 'Открыть в Kalito');
   // the general signature (digest, offers) opens the app itself
   const g = withFooter('x', 'uz', f);
   assert.equal(g.entities[0].url, 'https://t.me/makon_bot/app');
-  assert.equal(g.text.slice(g.entities[0].offset, g.entities[0].offset + g.entities[0].length), 'Toshkentdagi ijara kvartiralari Makonda');
+  assert.equal(g.text.slice(g.entities[0].offset, g.entities[0].offset + g.entities[0].length), 'Toshkentdagi ijara kvartiralari Kalitoda');
 });
 
 test('post signature: bot name from its own setting, bad values dropped, nothing set means no signature', async () => {

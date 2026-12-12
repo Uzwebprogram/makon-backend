@@ -52,9 +52,9 @@ CREATE TABLE operations.content (
   PRIMARY KEY (key, lang)
 );
 INSERT INTO operations.content (key, lang, text) VALUES
-  ('bot.start', 'uz', 'Assalomu alaykum! Makon Toshkentdagi ijara kvartiralarini bitta joyga yig''adi. Ilovani oching:'),
-  ('bot.start', 'ru', 'Здравствуйте! Makon собирает объявления об аренде квартир в Ташкенте в одном месте. Откройте приложение:'),
-  ('bot.start', 'en', 'Hi! Makon collects Tashkent flat rentals in one place. Open the app:'),
+  ('bot.start', 'uz', 'Assalomu alaykum! Kalito Toshkentdagi ijara kvartiralarini bitta joyga yig''adi. Ilovani oching:'),
+  ('bot.start', 'ru', 'Здравствуйте! Kalito собирает объявления об аренде квартир в Ташкенте в одном месте. Откройте приложение:'),
+  ('bot.start', 'en', 'Hi! Kalito collects Tashkent flat rentals in one place. Open the app:'),
   ('faq.scam', 'uz', 'Hech qachon oldindan to''lov qilmang. Kvartirani ko''rmasdan pul o''tkazmang.'),
   ('faq.scam', 'ru', 'Никогда не платите заранее. Не переводите деньги, не увидев квартиру.'),
   ('faq.scam', 'en', 'Never pay in advance. Do not send money before you have seen the flat.');

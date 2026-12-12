@@ -30,5 +30,5 @@ test('hard noes: pets, kids, who may live there', () => {
 });
 
 test('offer note', () => {
-  assert.equal(offerNote({ score: 80, reasons: ['на 18% ниже рынка', 'с мебелью'], blocked: null }), 'Подобрано Makon по вашему Радару: на 18% ниже рынка, с мебелью.');
+  assert.equal(offerNote({ score: 80, reasons: ['на 18% ниже рынка', 'с мебелью'], blocked: null }), 'Подобрано Kalito по вашему Радару: на 18% ниже рынка, с мебелью.');
 });

@@ -24,7 +24,7 @@ const gatewayUrl = url('GATEWAY_URL', '');
 const accountsUrl = url('ACCOUNTS_URL', '');
 // Кабинет риелтора/агентства: a web_app button opens it signed in (Telegram signs the launch data)
 const cabinetUrl = url('CABINET_URL', '');
-// Makon's signature under flat posts (link to the mini-app, @channel, @bot); empty settings leave posts unsigned
+// Kalito's signature under flat posts (link to the mini-app, @channel, @bot); empty settings leave posts unsigned
 const footer = footerConfig({ appLink: optional('TELEGRAM_APP_LINK'), bot: optional('TELEGRAM_BOT_USERNAME'), channel: optional('TELEGRAM_CHANNEL') });
 // event id -> time; best-effort dedupe on top of the senders' outboxes
 const sent = new Map<string, number>();
@@ -113,7 +113,7 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
 }
 
 /**
- * One post for several flats, the way Makon's own picks arrive: an album with one photo per flat and the text
+ * One post for several flats, the way Kalito's own picks arrive: an album with one photo per flat and the text
  * right under it with the buttons; one photo becomes a photo message with the text as caption; no photo, text alone.
  */
 async function postCards(chatId: number, cards: Card[], body: string, button: unknown, eventId: string, lang: Lang): Promise<unknown> {
@@ -145,7 +145,7 @@ async function postCards(chatId: number, cards: Card[], body: string, button: un
 }
 
 /**
- * A realtor's or owner's offer: the same post as Makon's picks (photos, then the text), with the sender named in
+ * A realtor's or owner's offer: the same post as Kalito's picks (photos, then the text), with the sender named in
  * the head line and a button to the client's Offers, where each flat waits for «Интересно».
  */
 async function sendOffer(chatId: number, lang: Lang, d: { listings: Card[]; from_kind: string; message?: string | null }, eventId: string): Promise<unknown> {
@@ -158,7 +158,7 @@ async function sendOffer(chatId: number, lang: Lang, d: { listings: Card[]; from
 
 /**
  * "Смотреть" / "Следующая": ONE flat of the digest at a time. All its photos as an album with the facts under
- * the first photo, then a short message with «Открыть в Makon» and «Следующая» (albums cannot carry buttons).
+ * the first photo, then a short message with «Открыть в Kalito» and «Следующая» (albums cannot carry buttons).
  * A flat with a single photo is one photo post with both buttons.
  */
 async function sendOne(chatId: number, lang: Lang, digestId: string, c: Card & { photos?: string[] }, index: number, count: number, total: number): Promise<void> {
@@ -391,7 +391,7 @@ if (token && webhookUrl && webhookSecret) {
   // Telegram sometimes does not answer right at start-up: try a few times before giving up
   const register = (attempt: number): Promise<void> =>
     tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false })
-      .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Makon', web_app: { url: miniAppUrl } } }))
+      .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Kalito', web_app: { url: miniAppUrl } } }))
       .then(() => log('info', 'webhook registered', { url: webhookUrl, attempt }))
       .catch(err => {
         if (attempt >= 5) { log('error', 'webhook registration failed', { error: String(err), attempt }); return; }

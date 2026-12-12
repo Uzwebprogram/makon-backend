@@ -1,4 +1,4 @@
-# Makon backend stack. First: ./infra/dev/gen-env.sh, then: docker compose up --build
+# Kalito backend stack. First: ./infra/dev/gen-env.sh, then: docker compose up --build
 #   http://localhost:8000  API gateway (the only public API)
 #   http://localhost:8080  Keycloak (admin panel sign-in only)
 #   http://localhost:5173  admin panel, :5174 mini-app (only with --profile frontends)

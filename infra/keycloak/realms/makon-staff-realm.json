@@ -1,6 +1,6 @@
 {
   "realm": "makon-staff",
-  "displayName": "Makon · вход для сотрудников",
+  "displayName": "Kalito · вход для сотрудников",
   "enabled": true,
   "sslRequired": "external",
   "defaultSignatureAlgorithm": "RS256",
@@ -89,7 +89,7 @@
   "clients": [
     {
       "clientId": "makon-admin",
-      "name": "Makon Admin",
+      "name": "Kalito Admin",
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": true,
@@ -161,7 +161,7 @@
       "username": "${ADMIN_EMAIL}",
       "email": "${ADMIN_EMAIL}",
       "firstName": "Admin",
-      "lastName": "Makon",
+      "lastName": "Kalito",
       "enabled": true,
       "emailVerified": true,
       "realmRoles": [

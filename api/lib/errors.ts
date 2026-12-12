@@ -18,7 +18,7 @@ export const ERRORS = {
   PHONE_NOT_VERIFIED: e(400, false, 'Telefon raqami tasdiqlanmadi', 'Номер телефона не подтверждён', 'Phone number not confirmed'),
   PHONE_TAKEN: e(409, false, 'Bu raqam boshqa hisobga bog‘langan', 'Этот номер уже привязан к другому аккаунту', 'This number is linked to another account'),
   REGISTRATION_REQUIRED: e(403, false, 'Avval ro‘yxatdan o‘ting', 'Сначала пройдите регистрацию', 'Register first'),
-  LOGIN_PHONE_UNKNOWN: e(404, false, "Bu raqam Makon'da ro'yxatdan o'tmagan. Avval mini-ilovada ro'yxatdan o'ting", 'Этот номер не зарегистрирован в Makon. Сначала зарегистрируйтесь в мини-приложении', 'This number is not registered in Makon. Register in the mini-app first'),
+  LOGIN_PHONE_UNKNOWN: e(404, false, "Bu raqam Kalito'da ro'yxatdan o'tmagan. Avval mini-ilovada ro'yxatdan o'ting", 'Этот номер не зарегистрирован в Kalito. Сначала зарегистрируйтесь в мини-приложении', 'This number is not registered in Kalito. Register in the mini-app first'),
   LOGIN_CODE_INVALID: e(400, false, "Kod noto'g'ri", 'Неверный код', 'Wrong code'),
   LOGIN_EXPIRED: e(410, false, 'Kirish vaqti tugadi, qaytadan boshlang', 'Время входа истекло, начните заново', 'Sign-in expired, start again'),
   LOGIN_DENIED: e(403, false, 'Kirish Telegram’da rad etildi', 'Вход отклонён в Telegram', 'Sign-in was declined in Telegram'),

@@ -1,1 +1,1 @@
-"""Makon data pipeline: Telegram posts -> structured flat listings."""
+"""Kalito data pipeline: Telegram posts -> structured flat listings."""

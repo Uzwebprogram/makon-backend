@@ -14,7 +14,7 @@ import { offerNote, scoreCard, type Req, type Score } from './score.ts';
  *  - notify mode "now" (shown as "Каждый час"): at the start of every hour, outside the quiet hours;
  *  - notify mode "digest" ("Утром и вечером"): at 09:00 and 19:00;
  *  - notify mode "off": hourly too, but no post: auto offers only appear in «Предложения».
- * Each hour the best collected flats also become offers from Makon (see plan() and score.ts).
+ * Each hour the best collected flats also become offers from Kalito (see plan() and score.ts).
  * Quiet hours (default 23:00-08:00) only delay: what piles up at night goes out at 08:00.
  */
 export const ALBUM_MAX = 10; // Telegram allows 2-10 photos in one album
@@ -54,7 +54,7 @@ export const AUTO = {
 
 /**
  * One client's hour: scores every matched flat against the request it matched, turns the best collected ones
- * into offers from Makon (daily limit per request), and picks the flats for the album, best first.
+ * into offers from Kalito (daily limit per request), and picks the flats for the album, best first.
  */
 export function plan(
   reqs: Map<string, Req>, pairs: { request_id: string; listing_id: number; old?: boolean }[], cards: DigestCard[],

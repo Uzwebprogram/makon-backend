@@ -2,7 +2,7 @@
  * The public API map. Auth:
  *   none     - no token needed (sign-in, public content, Telegram webhook)
  *   optional - client token used when present (feed shows the caller's favourites)
- *   client   - Makon client token (Telegram sign-in) required
+ *   client   - Kalito client token (Telegram sign-in) required
  *   staff    - Keycloak token of the makon-staff realm required (admin panel only)
  */
 export type Auth = 'none' | 'optional' | 'client' | 'staff';

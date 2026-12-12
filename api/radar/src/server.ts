@@ -180,7 +180,7 @@ r.get('/v1/me/offers', async c => {
     WHERE r.account_id = $1 AND (CASE WHEN $2 = 'new' THEN o.status IN ('new', 'seen') ELSE o.status IN ('open', 'declined') END)
     ORDER BY o.created_at DESC LIMIT 100`, [who, tab])).rows;
   const people = await lookupAccounts(rows.map(o => o.from_account_id).filter(Boolean));
-  // Makon's own offers (collected listings): the contact is the listing's (owner, or our realtor)
+  // Kalito's own offers (collected listings): the contact is the listing's (owner, or our realtor)
   const autoOpen = rows.filter(o => o.from_kind === 'makon' && o.status === 'open' && o.listing_id !== null).map(o => Number(o.listing_id));
   const listingContacts = await listingContactMap(who, autoOpen, false);
   const active = (await pool.query(`SELECT id FROM radar.request WHERE account_id = $1 AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [who])).rows[0];
@@ -192,7 +192,7 @@ r.get('/v1/me/offers', async c => {
         return {
           id: o.id, request_id: o.request_id, from_kind: o.from_kind, status: o.status, message: o.message, created_at: o.created_at,
           listing_id: o.listing_id === null ? null : Number(o.listing_id), listing: o.listing_snapshot, score: o.score,
-          from: { name: 'Makon', agency: null, rating: null, verified: true },
+          from: { name: 'Kalito', agency: null, rating: null, verified: true },
           contact: o.status === 'open' && lc ? { telegram: lc.telegram ? '@' + String(lc.telegram).replace(/^@/, '') : null, phone: lc.phone ?? null, name: lc.name ?? null } : null,
         };
       }
@@ -235,7 +235,7 @@ r.post('/v1/me/offers/:id/respond', async c => {
     if (o.status === status) return ok({ id, status });
     if (!['new', 'seen'].includes(o.status)) throw new Fail('CONFLICT');
     await db.query(`UPDATE radar.offer SET status = $2, updated_at = now() WHERE id = $1`, [id, status]);
-    // Makon's own offer: «Интересно» opens the listing's contact (recorded like a contact opening in the app)
+    // Kalito's own offer: «Интересно» opens the listing's contact (recorded like a contact opening in the app)
     if (status === 'open' && o.from_kind === 'makon') {
       await listingContactMap(who, o.listing_id === null ? [] : [Number(o.listing_id)], true);
       return ok({ id, status });
@@ -287,7 +287,7 @@ r.post('/v1/requests/:id/offers', async c => {
     const already = listingIds.length ? (await db.query(`SELECT listing_id FROM radar.offer WHERE request_id = $1 AND from_account_id = $2 AND listing_id = ANY($3::bigint[])`,
       [id, who, listingIds])).rows.map(x => Number(x.listing_id)) : [];
     const { send, skipped } = planBatch(listingIds, already, used, limit, kind);
-    // each flat is its own offer (the client answers each one, like Makon's own picks); a bare message is one offer
+    // each flat is its own offer (the client answers each one, like Kalito's own picks); a bare message is one offer
     const ids: string[] = [];
     for (const listingId of send.length ? send : [null]) {
       const offerId = uuidv7();
@@ -296,7 +296,7 @@ r.post('/v1/requests/:id/offers', async c => {
       ids.push(offerId);
     }
     const cards = send.map(l => snapshots.get(l)!);
-    // one Telegram post for the whole batch: the flats in the same format as Makon's own picks, marked as the sender's
+    // one Telegram post for the whole batch: the flats in the same format as Kalito's own picks, marked as the sender's
     await enqueue(db, S, 'notify.offer', { account_id: req.account_id, offer_id: ids[0], offer_ids: ids, request_id: id, from_kind: kind, listing: cards[0] ?? null, listings: cards, message: message ?? null });
     return ok({ id: ids[0], ids, status: 'new', from_kind: kind, count: ids.length, skipped }, 201);
   });
@@ -350,7 +350,7 @@ r.get('/v1/admin/requests/:id', async c => {
   return ok({
     ...view(x), account_id: x.account_id, client_name: name(x.account_id), close_reason: x.close_reason,
     quota: await quotaUsage(id),
-    offers: offers.map(o => ({ ...o, listing_id: o.listing_id === null ? null : Number(o.listing_id), from_name: o.from_kind === 'makon' ? 'Makon (авто)' : name(o.from_account_id) })),
+    offers: offers.map(o => ({ ...o, listing_id: o.listing_id === null ? null : Number(o.listing_id), from_name: o.from_kind === 'makon' ? 'Kalito (авто)' : name(o.from_account_id) })),
     matches: matches.map(m => ({ ...m, listing_id: Number(m.listing_id) })),
   });
 });
@@ -381,7 +381,7 @@ r.get('/v1/admin/radar/stats', async c => {
       (SELECT count(*) FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at IS NULL)::int AS pending,
       (SELECT count(*) FROM radar.outbox WHERE topic LIKE 'notify.%' AND sent_at IS NULL AND attempts >= 3)::int AS failing`)).rows[0];
   const offersByStatus = Object.fromEntries((await pool.query(`SELECT status, count(*)::int AS n FROM radar.offer GROUP BY 1`)).rows.map(x => [x.status, x.n]));
-  // Robot («Подбор Makon») apart from people (owners, realtors, agents)
+  // Robot («Подбор Kalito») apart from people (owners, realtors, agents)
   const bySource = { makon: { total: 0, total_24h: 0, by_status: {} as Record<string, number> }, people: { total: 0, total_24h: 0, by_status: {} as Record<string, number> } };
   for (const x of (await pool.query(`SELECT CASE WHEN from_kind = 'makon' THEN 'makon' ELSE 'people' END AS src, status, count(*)::int AS n,
       count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS n24 FROM radar.offer GROUP BY 1, 2`)).rows) {
@@ -405,7 +405,7 @@ r.get('/v1/admin/radar/offers', async c => {
   const people = await lookupAccounts([...rows.map(o => o.client_id), ...rows.map(o => o.from_account_id).filter(Boolean)]);
   const name = (id: string | null) => { const p = id ? people.get(id) : null; return p ? [p.first_name, p.last_name].filter(Boolean).join(' ') || (p.username ? '@' + p.username : null) : null; };
   return ok(page(rows.map(o => ({
-    id: o.id, request_id: o.request_id, from_kind: o.from_kind, from_name: o.from_kind === 'makon' ? 'Подбор Makon' : name(o.from_account_id),
+    id: o.id, request_id: o.request_id, from_kind: o.from_kind, from_name: o.from_kind === 'makon' ? 'Подбор Kalito' : name(o.from_account_id),
     client_id: o.client_id, client_name: name(o.client_id), listing_id: o.listing_id === null ? null : Number(o.listing_id), listing: o.listing_snapshot,
     message: o.message, status: o.status, score: o.score, created_at: o.created_at, updated_at: o.updated_at,
     request: { district_ids: o.district_ids, rooms: o.rooms, price_min: o.price_min, price_max: o.price_max, raw_text: o.raw_text },

@@ -66,7 +66,7 @@ export function looksLikeImage(b: Buffer): boolean {
 async function download(url: URL): Promise<Buffer> {
   let current = url;
   for (let hop = 0; hop < 4; hop++) {
-    const r = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Makon image proxy', accept: 'image/*' } });
+    const r = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Kalito image proxy', accept: 'image/*' } });
     if (r.status >= 300 && r.status < 400) {
       const next = allowedUrl(r.headers.get('location') ? new URL(r.headers.get('location')!, current).toString() : null);
       if (!next) throw new Error('redirect to a host that is not allowed');

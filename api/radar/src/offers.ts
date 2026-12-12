@@ -3,7 +3,7 @@ import { int, intList, only, str } from '../../lib/valid.ts';
 
 /**
  * An owner or realtor answers a client's request with several of their own flats at once (cabinet: tick the
- * flats, add an optional note, «Отправить»). Each flat becomes its own offer, exactly like Makon's own picks,
+ * flats, add an optional note, «Отправить»). Each flat becomes its own offer, exactly like Kalito's own picks,
  * so the client sees the same card for each; one Telegram post tells the client about all of them.
  */
 export const OFFER_BATCH_MAX = 5;
