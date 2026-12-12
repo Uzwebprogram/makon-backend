@@ -31,6 +31,30 @@ services:
     mem_limit: 900m
     logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }
 
+  # Self-hosted git (git.kalito.uz): Forgejo with SQLite, HTTPS only (git over SSH stays off: port 22 is the server's).
+  # Start: docker compose --profile git up -d forgejo. Data: /srv/makon/forgejo (in the nightly backup).
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:${FORGEJO_VERSION:-11}
+    profiles: [ git ]
+    restart: unless-stopped
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      FORGEJO__server__DOMAIN: ${GIT_DOMAIN:-git.kalito.uz}
+      FORGEJO__server__ROOT_URL: https://${GIT_DOMAIN:-git.kalito.uz}/
+      FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__server__DISABLE_SSH: "true"
+      FORGEJO__database__DB_TYPE: sqlite3
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__service__DISABLE_REGISTRATION: ${GIT_DISABLE_REGISTRATION:-true}
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+      FORGEJO__repository__DEFAULT_PRIVATE: private
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__mailer__ENABLED: "false"
+    volumes: [ "/srv/makon/forgejo:/data" ]
+    mem_limit: 512m
+    logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }
+
   caddy:
     image: caddy:2
     restart: unless-stopped

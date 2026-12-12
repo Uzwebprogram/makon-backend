@@ -44,3 +44,12 @@
 www.{$SITE_DOMAIN} {
 	redir https://{$SITE_DOMAIN}{uri} permanent
 }
+
+# Self-hosted git (Forgejo, compose profile "git")
+{$GIT_DOMAIN:git.kalito.uz} {
+	encode zstd gzip
+	request_body {
+		max_size 512MB
+	}
+	reverse_proxy forgejo:3000
+}
