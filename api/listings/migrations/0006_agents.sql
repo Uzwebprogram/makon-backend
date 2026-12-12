@@ -1,4 +1,4 @@
--- Наши риелторы: Makon's own realtors. A collected listing that a realtor posted is handed to one of them,
+-- Наши риелторы: Kalito's own realtors. A collected listing that a realtor posted is handed to one of them,
 -- and clients reach that listing through our realtor's contact instead of the original poster's.
 -- Staff add the real people here (name, phone); nothing is seeded.
 CREATE TABLE listings.agent (

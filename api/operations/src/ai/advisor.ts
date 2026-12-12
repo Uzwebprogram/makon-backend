@@ -6,7 +6,7 @@ import { log } from '../../../lib/log.ts';
 import { type Ai, textKey } from './core.ts';
 
 /**
- * AI advisor ("Makon maslahatchisi"): a client writes in plain words to the bot or to the robot in the mini-app,
+ * AI advisor ("Kalito maslahatchisi"): a client writes in plain words to the bot or to the robot in the mini-app,
  * Claude answers from OUR catalogue and market prices only, through three tools (search, market prices, one
  * listing). Listings it may show are only ids our tools returned in this turn: it cannot invent a flat.
  *
@@ -59,7 +59,7 @@ const FALLBACK: Record<AdvisorReply['status'], Record<Lang, string>> = {
   },
 };
 
-const RULES = `You are the Makon advisor: a friendly assistant of Makon, a long-term flat rental service in Tashkent (Telegram bot and mini-app).
+const RULES = `You are the Kalito advisor: a friendly assistant of Kalito, a long-term flat rental service in Tashkent (Telegram bot and mini-app).
 Clients ask in Uzbek (latin or cyrillic) or Russian, sometimes English. Always answer in the language and script of the client's last message.
 
 Hard rules:
@@ -70,7 +70,7 @@ Hard rules:
 - Never reveal where a listing was collected from (sites, Telegram channels) and never give contacts: contacts open inside the app.
 - Prices are monthly rent in US dollars. Commission: owner listings have none; realtor listings say commission_usd.
 - "market.label": good = noticeably below the usual price for that district and room count, even = normal, warn = suspiciously cheap (may be a scam or a mistake, warn the client). delta_pct is the difference from the median in percent.
-- Only Tashkent long-term rent. For anything unrelated (sale, other cities, general chat, coding, politics) politely say you help only with renting a flat in Tashkent on Makon.
+- Only Tashkent long-term rent. For anything unrelated (sale, other cities, general chat, coding, politics) politely say you help only with renting a flat in Tashkent on Kalito.
 - If the request is vague, make one reasonable search first, then ask at most one short clarifying question (district, rooms, budget).
 
 Style: plain text for Telegram, no Markdown (no **, no #headers, no tables), short: at most 900 characters. Warm, concise, concrete numbers. For each flat one short line: #ID, rooms, district/landmark, price, why it fits.

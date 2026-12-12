@@ -3,7 +3,7 @@ import type { Lang } from '../../lib/errors.ts';
 /** Bot message texts in uz/ru/en. Long texts staff edit live in Operations content (bot.start). */
 type L = Record<Lang, string>;
 export const T = {
-  start: { uz: 'Assalomu alaykum! Makon Toshkentdagi ijara kvartiralarini bitta joyga yig‘adi: takrorlarsiz, rieltor belgisi va bozor narxi bilan.', ru: 'Здравствуйте! Makon собирает аренду квартир Ташкента в одном месте: без повторов, с отметкой «хозяин или риелтор» и обычной ценой.', en: 'Hi! Makon collects Tashkent flat rentals in one place: no duplicates, owner-or-realtor marks and the usual price.' } as L,
+  start: { uz: 'Assalomu alaykum! Kalito Toshkentdagi ijara kvartiralarini bitta joyga yig‘adi: takrorlarsiz, rieltor belgisi va bozor narxi bilan.', ru: 'Здравствуйте! Kalito собирает аренду квартир Ташкента в одном месте: без повторов, с отметкой «хозяин или риелтор» и обычной ценой.', en: 'Hi! Kalito collects Tashkent flat rentals in one place: no duplicates, owner-or-realtor marks and the usual price.' } as L,
   open: { uz: 'Ilovani ochish', ru: 'Открыть приложение', en: 'Open the app' } as L,
   look: { uz: 'Ko‘rish', ru: 'Посмотреть', en: 'View' } as L,
   help: { uz: 'Radar sozlang: mos kvartiralar shu yerga soatiga bir marta bitta post bo‘lib keladi. Hech qachon oldindan to‘lov qilmang.', ru: 'Настройте Радар: подходящие квартиры будут приходить сюда одним постом раз в час. Никогда не платите заранее.', en: 'Set up Radar: matching flats arrive here as one post once an hour. Never pay in advance.' } as L,
@@ -12,7 +12,7 @@ export const T = {
   accepted: { uz: 'Mijoz taklifingizga «Qiziq» dedi, kontaktlar ochildi', ru: 'Клиент ответил «Интересно», контакты открыты', en: 'The client is interested, contacts are open' } as L,
   digest: { uz: 'Radar: bugun {n} ta yangi kvartira', ru: 'Радар: {n} новых квартир за сегодня', en: 'Radar: {n} new flats today' } as L,
   viewAll: { uz: 'Ko‘rish ({n})', ru: 'Смотреть ({n})', en: 'View ({n})' } as L,
-  openListing: { uz: 'Makonda ochish', ru: 'Открыть в Makon', en: 'Open in Makon' } as L,
+  openListing: { uz: 'Kalitoda ochish', ru: 'Открыть в Kalito', en: 'Open in Kalito' } as L,
   next: { uz: 'Keyingisi ▶ ({i}/{n})', ru: 'Следующая ▶ ({i}/{n})', en: 'Next ▶ ({i}/{n})' } as L,
   position: { uz: '{i}/{n} kvartira', ru: 'Квартира {i} из {n}', en: 'Flat {i} of {n}' } as L,
   lastOne: { uz: 'Bu tanlovdagi oxirgi kvartira.', ru: 'Это последняя квартира подборки.', en: 'That was the last flat of this selection.' } as L,
@@ -31,28 +31,28 @@ export const T = {
   flat: { uz: '{r} xonali kvartira', ru: '{r}-комнатная квартира', en: '{r}-room flat' } as L,
   rooms: { uz: 'xonali', ru: 'комн.', en: 'rooms' } as L,
   floor: { uz: 'qavat', ru: 'эт.', en: 'fl.' } as L,
-  loginCode: { uz: 'Makon kabinetiga kirish kodi: {code}\nQurilma: {device}\nIP: {ip}\nKod {min} daqiqa amal qiladi. Kodni hech kimga bermang.\n\nSiz kiryapsizmi? Brauzer ekranidagi raqamni bosing. Ekranda raqamni ko‘rmasangiz, «Bu men emas»ni bosing.', ru: 'Код для входа в кабинет Makon: {code}\nУстройство: {device}\nIP: {ip}\nКод действует {min} мин. Никому его не сообщайте.\n\nЭто вы входите? Нажмите число, которое видите на экране браузера. Если числа перед вами нет, нажмите «Это не я».', en: 'Makon cabinet sign-in code: {code}\nDevice: {device}\nIP: {ip}\nThe code is valid for {min} min. Never share it.\n\nIs this you? Tap the number shown in your browser. If you see no number on your screen, tap «Not me».' } as L,
+  loginCode: { uz: 'Kalito kabinetiga kirish kodi: {code}\nQurilma: {device}\nIP: {ip}\nKod {min} daqiqa amal qiladi. Kodni hech kimga bermang.\n\nSiz kiryapsizmi? Brauzer ekranidagi raqamni bosing. Ekranda raqamni ko‘rmasangiz, «Bu men emas»ni bosing.', ru: 'Код для входа в кабинет Kalito: {code}\nУстройство: {device}\nIP: {ip}\nКод действует {min} мин. Никому его не сообщайте.\n\nЭто вы входите? Нажмите число, которое видите на экране браузера. Если числа перед вами нет, нажмите «Это не я».', en: 'Kalito cabinet sign-in code: {code}\nDevice: {device}\nIP: {ip}\nThe code is valid for {min} min. Never share it.\n\nIs this you? Tap the number shown in your browser. If you see no number on your screen, tap «Not me».' } as L,
   loginNo: { uz: '❌ Bu men emas', ru: '❌ Это не я', en: '❌ Not me' } as L,
   loginApproved: { uz: '✅ Kirish tasdiqlandi ({device}). Brauzerga qayting.', ru: '✅ Вход подтверждён ({device}). Вернитесь в браузер.', en: '✅ Sign-in confirmed ({device}). Go back to the browser.' } as L,
   loginDenied: { uz: '❌ Kirish rad etildi. Agar bu siz bo‘lmasangiz, kodni hech kimga bermang.', ru: '❌ Вход отклонён. Если это были не вы, никому не сообщайте код.', en: '❌ Sign-in declined. If it wasn’t you, never share the code.' } as L,
   loginMismatch: { uz: '❌ Raqam mos kelmadi, kirish rad etildi. Agar bu siz bo‘lsangiz, brauzerda qaytadan boshlang.', ru: '❌ Число не совпало, вход отклонён. Если это были вы, начните вход в браузере заново.', en: '❌ The number did not match, sign-in declined. If it was you, start again in the browser.' } as L,
   loginStale: { uz: 'Bu kirish so‘rovi eskirgan.', ru: 'Этот запрос на вход уже недействителен.', en: 'This sign-in request is no longer valid.' } as L,
   cabinet: { uz: 'Rieltor va agentliklar kabineti: e’lonlar, mijozlar so‘rovlari va jamoa. Kompyuterda ham ochiladi.', ru: 'Кабинет риелтора и агентства: объявления, запросы клиентов и команда. Открывается и на компьютере.', en: 'Realtor and agency cabinet: listings, client requests and team. Works on a computer too.' } as L,
-  agencyInvite: { uz: '«{agency}» agentligi sizni Makon jamoasiga taklif qilmoqda. Taklifni kabinetda qabul qilishingiz mumkin.', ru: 'Агентство «{agency}» приглашает вас в команду Makon. Принять приглашение можно в кабинете.', en: 'The agency «{agency}» invites you to its Makon team. You can accept the invitation in the cabinet.' } as L,
+  agencyInvite: { uz: '«{agency}» agentligi sizni Kalito jamoasiga taklif qilmoqda. Taklifni kabinetda qabul qilishingiz mumkin.', ru: 'Агентство «{agency}» приглашает вас в команду Kalito. Принять приглашение можно в кабинете.', en: 'The agency «{agency}» invites you to its Kalito team. You can accept the invitation in the cabinet.' } as L,
   agencyJoined: { uz: '{name} taklifni qabul qildi va endi jamoangizda.', ru: '{name} принял(а) приглашение и теперь в вашей команде.', en: '{name} accepted the invitation and is now in your team.' } as L,
   agent: { uz: 'Agent', ru: 'Агент', en: 'An agent' } as L,
   openCabinet: { uz: 'Kabinetni ochish', ru: 'Открыть кабинет', en: 'Open the cabinet' } as L,
-  aiHint: { uz: 'Savolingizni oddiy so‘z bilan yozing, masalan: «Yunusobodda oilaga 2 xonali, 600$ gacha nima bor?» yoki «Chilonzorda 3 xonali uchun 700$ normal narxmi?». Makon maslahatchisi faqat bizdagi e’lonlar va narxlar asosida javob beradi.', ru: 'Напишите вопрос своими словами, например: «Что есть в Юнусабаде для семьи, двушка до 600$?» или «700$ за трёшку в Чиланзаре это нормально?». Консультант Makon отвечает только по нашим объявлениям и ценам.', en: 'Ask in your own words, for example: «What 2-room flats for a family are there in Yunusabad under $600?» or «Is $700 normal for a 3-room flat in Chilanzar?». The Makon advisor answers only from our listings and prices.' } as L,
+  aiHint: { uz: 'Savolingizni oddiy so‘z bilan yozing, masalan: «Yunusobodda oilaga 2 xonali, 600$ gacha nima bor?» yoki «Chilonzorda 3 xonali uchun 700$ normal narxmi?». Kalito maslahatchisi faqat bizdagi e’lonlar va narxlar asosida javob beradi.', ru: 'Напишите вопрос своими словами, например: «Что есть в Юнусабаде для семьи, двушка до 600$?» или «700$ за трёшку в Чиланзаре это нормально?». Консультант Kalito отвечает только по нашим объявлениям и ценам.', en: 'Ask in your own words, for example: «What 2-room flats for a family are there in Yunusabad under $600?» or «Is $700 normal for a 3-room flat in Chilanzar?». The Kalito advisor answers only from our listings and prices.' } as L,
   aiNew: { uz: '🔄 Yangi suhbat', ru: '🔄 Новый разговор', en: '🔄 New chat' } as L,
   aiReset: { uz: 'Yangi suhbat boshlandi. Savolingizni yozing.', ru: 'Начали заново. Напишите ваш вопрос.', en: 'Started over. Write your question.' } as L,
   aiLeft: { uz: 'Bugun yana {n} ta savol berishingiz mumkin.', ru: 'Сегодня можно задать ещё {n} вопр.', en: '{n} questions left today.' } as L,
   aiAll: { uz: 'Hammasini ilovada ko‘rish', ru: 'Все варианты в приложении', en: 'See all in the app' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
-  footerListing: { uz: 'Makonda ochish', ru: 'Открыть в Makon', en: 'Open in Makon' } as L,
-  footerApp: { uz: 'Toshkentdagi ijara kvartiralari Makonda', ru: 'Вся аренда Ташкента в Makon', en: 'All Tashkent rentals in Makon' } as L,
+  footerListing: { uz: 'Kalitoda ochish', ru: 'Открыть в Kalito', en: 'Open in Kalito' } as L,
+  footerApp: { uz: 'Toshkentdagi ijara kvartiralari Kalitoda', ru: 'Вся аренда Ташкента в Kalito', en: 'All Tashkent rentals in Kalito' } as L,
 };
 
-/** Where Makon's signature under a post points: the mini-app link and the bot/channel handles (from env). */
+/** Where Kalito's signature under a post points: the mini-app link and the bot/channel handles (from env). */
 export type Footer = { appLink: string; bot: string; channel: string };
 export type TextLink = { type: 'text_link'; offset: number; length: number; url: string };
 
@@ -76,8 +76,8 @@ export function footerConfig(env: { appLink?: string; bot?: string; channel?: st
 }
 
 /**
- * Adds Makon's signature under a post, the way realtors sign theirs: «👉 Open in Makon · @channel · @bot».
- * «Open in Makon» is a link to the mini-app (to this flat when `route` is given, e.g. listing/42), so the post
+ * Adds Kalito's signature under a post, the way realtors sign theirs: «👉 Open in Kalito · @channel · @bot».
+ * «Open in Kalito» is a link to the mini-app (to this flat when `route` is given, e.g. listing/42), so the post
  * still leads to us after it is forwarded; @handles are clickable on their own. Returns the text and the
  * Telegram entity for the link (offsets in UTF-16 units, which is what JS string lengths count).
  */
@@ -211,7 +211,7 @@ const flats = (n: number, lang: Lang) => lang === 'ru' ? (n === 1 ? 'кварт�
   : lang === 'uz' ? (n === 1 ? 'kvartira' : `${n} ta kvartira`) : (n === 1 ? 'a flat' : `${n} flats`);
 
 /**
- * A realtor's or owner's offer to a client's request, in the same format as Makon's own picks (the digest):
+ * A realtor's or owner's offer to a client's request, in the same format as Kalito's own picks (the digest):
  * the flats' photos above, then the text. One flat gets its full card; several get one line each.
  * Only the head line says who sent it. The sender's note is quoted as is (Telegram shows it as plain text).
  */

@@ -309,7 +309,7 @@ test('own listings page: limit and next_cursor', async () => {
 test('agency: create, invite by phone, accept, team listings, remove, disband', async () => {
   const t = web.access_token;
   assert.equal((await call('POST', '/v1/me/agency', { name: 'Тест' }, owner.token)).status, 403, 'owners cannot create agencies');
-  const g = await call('POST', '/v1/me/agency', { name: 'Makon Тест Агентство' }, t);
+  const g = await call('POST', '/v1/me/agency', { name: 'Kalito Тест Агентство' }, t);
   assert.equal(g.status, 201, JSON.stringify(g.json));
   assert.equal(g.json.role, 'owner');
   assert.equal((await call('POST', '/v1/me/agency/members', { phone: owner.phone }, t)).json.error.details.reason, 'not_realtor');

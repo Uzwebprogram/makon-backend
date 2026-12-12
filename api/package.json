@@ -2,7 +2,7 @@
   "name": "@makon/api",
   "private": true,
   "type": "module",
-  "description": "Makon product API services (one process per service, shared lib).",
+  "description": "Kalito product API services (one process per service, shared lib).",
   "engines": {
     "node": ">=22.18"
   },

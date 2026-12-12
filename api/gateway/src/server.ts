@@ -12,7 +12,7 @@ import { findRoute, type Auth, type Route, type Upstream } from './routes.ts';
 import { SessionCheck } from './sessions.ts';
 
 /**
- * The only public entry point. Verifies the caller (Makon client token for the mini-app, Keycloak
+ * The only public entry point. Verifies the caller (Kalito client token for the mini-app, Keycloak
  * token for the admin panel), applies rate limits, and forwards to the owning service with the
  * caller's identity in trusted headers plus the shared X-Internal-Token.
  */

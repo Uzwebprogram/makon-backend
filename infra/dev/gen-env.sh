@@ -31,7 +31,7 @@ CLIENT_TOKEN_PUBLIC_KEY=$(b64 < "$tmp/client.pub")
 
 # First admin of the panel (Keycloak asks to change the password and set up TOTP on first sign-in)
 ADMIN_EMAIL=admin@makon.local
-ADMIN_INITIAL_PASSWORD=Makon-$(rand 6)
+ADMIN_INITIAL_PASSWORD=Kalito-$(rand 6)
 
 # Telegram mini-app. Leave TELEGRAM_BOT_TOKEN empty to run the bot in log mode and use dev sign-in.
 TELEGRAM_BOT_TOKEN=
