@@ -59,7 +59,7 @@ build_site() {
 build_cabinet() {
   checkout makon-cabinet "$CABINET_BRANCH"
   (cd "$WORK/makon-cabinet" && npm ci --no-audit --no-fund && \
-    VITE_API_URL=$API_URL VITE_MINI_APP_URL=https://app.$SITE VITE_TG_APP_LINK=$TG_APP_LINK npm run build)
+    VITE_API_URL=$API_URL VITE_APP_LINK=$TG_APP_LINK npm run build)
   upload "$WORK/makon-cabinet/dist" cabinet
 }
 
