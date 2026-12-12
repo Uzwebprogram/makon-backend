@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { pickListings, plain } from '../src/ai/advisor.ts';
+import { pickListings, plain, splitSpeech } from '../src/ai/advisor.ts';
 import { costUsd, textKey } from '../src/ai/core.ts';
 
 test('cost: Haiku 5.5 prices, cache reads 0.1x, cache writes 1.25x', () => {
@@ -143,4 +143,26 @@ test('advisor: an empty answer is asked for once more, keeping user/assistant al
 
   const broken: any = { ...ai, api: () => ({ messages: { create: async () => { throw new Error('down'); } } }) };
   assert.equal(await answerNow({ ai: broken }, [], afterTools), '');
+});
+
+test('advisor: the spoken block is taken off the answer and cleaned to known mood tags', () => {
+  const r = splitSpeech('Topdim: #12, 2 xonali, 550$.\n<speech>\n[joy] Zo‘r variant topdim! [WARM] Sizga yoqadi deb o‘ylayman. [shout] <b>Oyiga</b> 550 dollar. [ask] Ko‘ramizmi?\n</speech>');
+  assert.equal(r.shown, 'Topdim: #12, 2 xonali, 550$.');
+  assert.equal(r.speech, '[joy] Zo‘r variant topdim! [warm] Sizga yoqadi deb o‘ylayman. Oyiga 550 dollar. [ask] Ko‘ramizmi?');
+  assert.deepEqual(splitSpeech('Faqat matn.'), { shown: 'Faqat matn.', speech: null });
+  // a cut-off block still comes off the screen text; an empty one gives no speech
+  assert.equal(splitSpeech('Javob. <speech>[joy] Zo‘r').shown, 'Javob.');
+  assert.equal(splitSpeech('Javob. <speech>[joy] </speech>').speech, null);
+  assert.ok(splitSpeech('x <speech>[calm] ' + 'a'.repeat(900) + '</speech>').speech!.length <= 500);
+});
+
+test('tts: mood tags set each sentence\'s tone and keep a spoken answer in whole sentences', async () => {
+  const { moods, segments, ssml } = await import('../src/ai/tts.ts');
+  assert.deepEqual(moods('[warm] Salom do‘stim. [joy] Zo‘r variant topdim, metro yonida! [ask] Ko‘ramizmi?').map(x => x.mood), ['warm', 'joy', 'ask']);
+  const say = segments('[warm] Salom do‘stim. [joy] Zo‘r variant topdim, metro yonida!').filter(g => g.kind === 'say');
+  assert.deepEqual(say.map(g => [(g as { text: string }).text, (g as { mood: string }).mood]), [['Salom do‘stim', 'warm'], ['Zo‘r variant topdim, metro yonida!', 'joy']]);
+  // untagged text is still cut at commas for the shared phrase cache
+  assert.equal(segments('2 xonali, siz qidirgandek.').filter(g => g.kind === 'say').length, 2);
+  assert.match(ssml('Salom', 'uz', 'uz-UZ-SardorNeural', 'warm'), /pitch="\+8%" rate="\+1%" volume="medium"/);
+  assert.match(ssml('Hello', 'en', 'en-US-DavisNeural', 'warm'), /style="friendly" styledegree="1.4"/);
 });
