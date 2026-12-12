@@ -27,6 +27,8 @@ export type AdvisorReply = {
   listings: AdvisorCard[];
   remaining: number | null;
   cached?: boolean;
+  /** Mini-app only: the answer written to be said aloud, each sentence led by a mood tag ([joy] [warm] [ask] [calm]) for the robot's voice. */
+  speech?: string;
 };
 export type AdvisorAsk = { subject: string; lang: Lang; text: string; listingId?: number | null; channel: 'bot' | 'app' };
 
@@ -71,7 +73,13 @@ Hard rules:
 - Only Tashkent long-term rent. For anything unrelated (sale, other cities, general chat, coding, politics) politely say you help only with renting a flat in Tashkent on Makon.
 - If the request is vague, make one reasonable search first, then ask at most one short clarifying question (district, rooms, budget).
 
-Style: plain text for Telegram, no Markdown (no **, no #headers, no tables), short: at most 900 characters. Warm, concise, concrete numbers. For each flat one short line: #ID, rooms, district/landmark, price, why it fits.`;
+Style: plain text for Telegram, no Markdown (no **, no #headers, no tables), short: at most 900 characters. Warm, concise, concrete numbers. For each flat one short line: #ID, rooms, district/landmark, price, why it fits.
+
+Spoken version: only when the client's message ends with the note "(voice)", add after the answer one block
+<speech>
+[warm] ...
+</speech>
+It is what the robot Makonchik says aloud, in the same language and script as the answer, never shown on screen. Talk like a cheerful helper friend: 2 to 5 short spoken sentences, at most 400 characters, the main point first (what you found, the best price, or what to change). No #IDs, no lists, no emoji, no brackets other than the tags; say "dollar" instead of "$". Start every sentence with exactly one mood tag: [joy] good news or a great find, [warm] greeting, empathy or encouragement, [ask] a question to the client, [calm] plain facts or a warning.`;
 
 const TOOLS: Anthropic.Tool[] = [
   {
@@ -196,6 +204,27 @@ export function pickListings(text: string, seen: Map<number, AdvisorCard>): Advi
   return out;
 }
 
+/**
+ * Takes the spoken block (<speech>…</speech>) off the answer: the screen gets the rest, the voice gets the block,
+ * cleaned to known mood tags and plain text (≤ 500 characters, the TTS endpoint takes 600). A sentence without a
+ * tag is left untagged and the voice picks its tone from the punctuation.
+ */
+export function splitSpeech(answer: string): { shown: string; speech: string | null } {
+  const m = answer.match(/<speech>([\s\S]*?)(?:<\/speech>|$)/i);
+  if (!m) return { shown: answer.trim(), speech: null };
+  const shown = (answer.slice(0, m.index) + answer.slice(m.index! + m[0].length)).trim();
+  const speech = m[1]
+    .replace(/\[(?!(?:joy|warm|ask|calm)\])[^\]]*\]/gi, ' ')
+    .replace(/\[(joy|warm|ask|calm)\]/gi, (_, t: string) => `[${t.toLowerCase()}]`)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[<>#*_`/\\{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500)
+    .replace(/\s*\[[a-z]*\]?$/, '');
+  return { shown, speech: speech.replace(/\[(joy|warm|ask|calm)\]/g, '').trim() ? speech : null };
+}
+
 /** Strips Markdown the model may still produce, so Telegram plain text stays clean. */
 export function plain(text: string): string {
   return text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1').replace(/^#{1,6}\s+/gm, '').replace(/`/g, '').trim().slice(0, 3500);
@@ -218,12 +247,12 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
   // identical first question (no conversation yet): answered from cache, its flats re-checked to be still active
   const cacheKey = history.length ? null : textKey(a.lang, a.text, a.listingId ?? '');
   if (cacheKey) {
-    const hit = await d.ai.cacheGet<{ text: string; ids: number[] }>('advisor', cacheKey);
+    const hit = await d.ai.cacheGet<{ text: string; ids: number[]; speech?: string }>('advisor', cacheKey);
     if (hit) {
       const cards = hit.ids.length ? (await callService<{ items: AdvisorCard[] }>(d.listingsUrl, '/internal/v1/listings/lookup', { token: d.token, lang: a.lang, body: { ids: hit.ids } })).items.filter(x => x.status === 'active') : [];
       if (cards.length === hit.ids.length) {
         await saveTurns(d.pool, a.subject, history, a.text, hit.text);
-        return { status: 'ok', text: hit.text, listings: hit.ids.map(id => cards.find(c => c.id === id)!).filter(Boolean), remaining, cached: true };
+        return { status: 'ok', text: hit.text, listings: hit.ids.map(id => cards.find(c => c.id === id)!).filter(Boolean), remaining, cached: true, ...(a.channel === 'app' && hit.speech ? { speech: hit.speech } : {}) };
       }
     }
   }
@@ -236,11 +265,12 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
     for (const t of history) messages.push({ role: t.role, content: t.text });
     // keep strict user/assistant alternation even if an earlier turn was cut
     if (messages.length && messages[0].role !== 'user') messages.shift();
-    const context = a.listingId ? `\n\n(The client is looking at listing #${a.listingId} in the app.)` : '';
+    const context = (a.listingId ? `\n\n(The client is looking at listing #${a.listingId} in the app.)` : '') + (a.channel === 'app' ? '\n\n(voice)' : '');
     messages.push({ role: 'user', content: a.text.slice(0, 1000) + context });
 
     const seen = new Map<number, AdvisorCard>();
     let final = '';
+    let stop: string | null = null, rounds = 0, blocks = '';
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const last = round === MAX_ROUNDS - 1;
       const res = await d.ai.api().messages.create({
@@ -250,7 +280,8 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
         ...(last ? { tool_choice: { type: 'none' } } : {}),
       });
       await d.ai.record('advisor', ADVISOR_MODEL, res.usage);
-      messages.push({ role: 'assistant', content: res.content });
+      stop = res.stop_reason; rounds = round + 1; blocks = res.content.map(b => b.type).join(',');
+      if (res.content.length) messages.push({ role: 'assistant', content: res.content });
       if (res.stop_reason === 'refusal') break;
       const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
       if (res.stop_reason !== 'tool_use' || !calls.length) {
@@ -267,16 +298,42 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
       }));
       messages.push({ role: 'user', content: results });
     }
+    // the model sometimes ends a turn with no text (only tool calls or an empty block): ask once more for the answer
+    if (!final && stop !== 'refusal') {
+      final = await answerNow(d, system, messages);
+      log('warn', 'advisor: empty answer', { stop_reason: stop, rounds, blocks, found: seen.size, rescued: Boolean(final) });
+    } else if (!final) {
+      log('warn', 'advisor: refused', { rounds, found: seen.size });
+    }
     if (!final) { await giveBack(d.pool, a.subject); return fail('error', remaining + 1); }
-    const text = plain(final);
+    const { shown, speech } = splitSpeech(final);
+    const text = plain(shown);
     const listings = pickListings(text, seen);
     await saveTurns(d.pool, a.subject, history, a.text, text);
-    if (cacheKey) await d.ai.cachePut('advisor', cacheKey, { text, ids: listings.map(x => x.id) }, CACHE_SECONDS);
-    return { status: 'ok', text, listings, remaining };
+    if (cacheKey) await d.ai.cachePut('advisor', cacheKey, { text, ids: listings.map(x => x.id), ...(speech ? { speech } : {}) }, CACHE_SECONDS);
+    return { status: 'ok', text, listings, remaining, ...(a.channel === 'app' && speech ? { speech } : {}) };
   } catch (err) {
     d.ai.onError('advisor', err);
     await giveBack(d.pool, a.subject);
     return fail(d.ai.available() ? 'error' : 'off', remaining + 1);
+  }
+}
+
+/** One more call without tools, asking for the answer from what the tools already returned. */
+export async function answerNow(d: Pick<Deps, 'ai'>, system: Anthropic.TextBlockParam[], messages: Anthropic.MessageParam[]): Promise<string> {
+  const nudge: Anthropic.TextBlockParam = { type: 'text', text: '(Answer the client now in plain text, using only what the tools returned above.)' };
+  const msgs = [...messages];
+  const last = msgs[msgs.length - 1];
+  // keep user/assistant alternation: add the nudge to a trailing user turn (tool results) or start a new one
+  if (last?.role === 'user') msgs[msgs.length - 1] = { role: 'user', content: [...(typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : last.content), nudge] };
+  else msgs.push({ role: 'user', content: [nudge] });
+  try {
+    const res = await d.ai.api().messages.create({ model: ADVISOR_MODEL, max_tokens: 2048, system, tools: TOOLS, tool_choice: { type: 'none' }, messages: msgs, output_config: { effort: 'low' } });
+    await d.ai.record('advisor', ADVISOR_MODEL, res.usage);
+    return res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
+  } catch (err) {
+    d.ai.onError('advisor', err);
+    return '';
   }
 }
 
