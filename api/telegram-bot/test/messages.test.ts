@@ -78,3 +78,31 @@ test('several flats: one line each, the head counts them; an owner is named as t
 test('a note alone still says who wrote it', () => {
   assert.match(offerText('ru', [], 'realtor_paid', 'Есть вариант'), /^🤝 Риелтор написал по вашему запросу\n\n💬 Есть вариант/);
 });
+
+test('post signature: a link that opens this flat, then @channel and @bot; offsets are UTF-16', async () => {
+  const { footerConfig, withFooter } = await import('../src/messages.ts');
+  const f = footerConfig({ appLink: 'https://t.me/makon_bot/app/', channel: '@makon_uz' });
+  assert.deepEqual(f, { appLink: 'https://t.me/makon_bot/app', bot: 'makon_bot', channel: 'makon_uz' });
+  const body = cardText(card(), 'ru');
+  const r = withFooter(body, 'ru', f, 'listing/7');
+  assert.ok(r.text.startsWith(body + '\n\n👉 '));
+  assert.ok(r.text.endsWith('Открыть в Makon · @makon_uz · @makon_bot'));
+  assert.equal(r.entities.length, 1);
+  const e = r.entities[0];
+  assert.equal(e.url, 'https://t.me/makon_bot/app?startapp=listing_7');
+  assert.equal(r.text.slice(e.offset, e.offset + e.length), 'Открыть в Makon');
+  // the general signature (digest, offers) opens the app itself
+  const g = withFooter('x', 'uz', f);
+  assert.equal(g.entities[0].url, 'https://t.me/makon_bot/app');
+  assert.equal(g.text.slice(g.entities[0].offset, g.entities[0].offset + g.entities[0].length), 'Toshkentdagi ijara kvartiralari Makonda');
+});
+
+test('post signature: bot name from its own setting, bad values dropped, nothing set means no signature', async () => {
+  const { footerConfig, withFooter } = await import('../src/messages.ts');
+  assert.deepEqual(footerConfig({ appLink: 'https://t.me/old_bot/app', bot: 'new_name_bot' }).bot, 'new_name_bot');
+  assert.deepEqual(footerConfig({ appLink: 'https://evil.example/x/y', bot: 'a b', channel: 'https://t.me/makon_uz' }), { appLink: '', bot: '', channel: 'makon_uz' });
+  const none = footerConfig({});
+  assert.deepEqual(withFooter('text', 'ru', none, 'listing/1'), { text: 'text', entities: [] });
+  const onlyBot = withFooter('text', 'en', footerConfig({ bot: 'makon_bot' }), 'listing/1');
+  assert.deepEqual(onlyBot, { text: 'text\n\n👉 @makon_bot', entities: [] });
+});

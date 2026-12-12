@@ -48,7 +48,53 @@ export const T = {
   aiLeft: { uz: 'Bugun yana {n} ta savol berishingiz mumkin.', ru: 'Сегодня можно задать ещё {n} вопр.', en: '{n} questions left today.' } as L,
   aiAll: { uz: 'Hammasini ilovada ko‘rish', ru: 'Все варианты в приложении', en: 'See all in the app' } as L,
   below: { uz: 'bozordan {p}% arzon', ru: 'на {p}% ниже рынка', en: '{p}% below market' } as L,
+  footerListing: { uz: 'Makonda ochish', ru: 'Открыть в Makon', en: 'Open in Makon' } as L,
+  footerApp: { uz: 'Toshkentdagi ijara kvartiralari Makonda', ru: 'Вся аренда Ташкента в Makon', en: 'All Tashkent rentals in Makon' } as L,
 };
+
+/** Where Makon's signature under a post points: the mini-app link and the bot/channel handles (from env). */
+export type Footer = { appLink: string; bot: string; channel: string };
+export type TextLink = { type: 'text_link'; offset: number; length: number; url: string };
+
+const HANDLE = /^[A-Za-z0-9_]{5,32}$/;
+const APP_LINK = /^https:\/\/t\.me\/[A-Za-z0-9_]{3,64}\/[A-Za-z0-9_]{3,64}$/;
+const handle = (h: string) => { const x = h.trim().replace(/^https:\/\/t\.me\//, '').replace(/^@/, ''); return HANDLE.test(x) ? x : ''; };
+
+/**
+ * The signature settings, checked: an app link that is not https://t.me/<bot>/<app> or a malformed handle is
+ * dropped (the post then goes out without it) rather than put in front of clients. The bot's name defaults to
+ * the one in the app link, so renaming the bot is one variable.
+ */
+export function footerConfig(env: { appLink?: string; bot?: string; channel?: string }): Footer {
+  const appLink = (env.appLink ?? '').trim().replace(/\/+$/, '');
+  const ok = APP_LINK.test(appLink);
+  return {
+    appLink: ok ? appLink : '',
+    bot: handle(env.bot || (ok ? appLink.split('/')[3] : '')),
+    channel: handle(env.channel ?? ''),
+  };
+}
+
+/**
+ * Adds Makon's signature under a post, the way realtors sign theirs: «👉 Open in Makon · @channel · @bot».
+ * «Open in Makon» is a link to the mini-app (to this flat when `route` is given, e.g. listing/42), so the post
+ * still leads to us after it is forwarded; @handles are clickable on their own. Returns the text and the
+ * Telegram entity for the link (offsets in UTF-16 units, which is what JS string lengths count).
+ */
+export function withFooter(text: string, lang: Lang, f: Footer, route = ''): { text: string; entities: TextLink[] } {
+  const link = f.appLink ? (route ? `${f.appLink}?startapp=${route.replace('/', '_')}` : f.appLink) : '';
+  const handles = [f.channel, f.bot].filter(Boolean).map(h => '@' + h);
+  if (!link && !handles.length) return { text, entities: [] };
+  let out = `${text}\n\n👉 `;
+  const entities: TextLink[] = [];
+  if (link) {
+    const label = (route ? T.footerListing : T.footerApp)[lang];
+    entities.push({ type: 'text_link', offset: out.length, length: label.length, url: link });
+    out += label;
+  }
+  if (handles.length) out += (link ? ' · ' : '') + handles.join(' · ');
+  return { text: out, entities };
+}
 
 /** Templates other services may ask the bot to send by key (POST /internal/v1/broadcast { template, params, lang }). */
 export const TEMPLATES = ['agencyInvite', 'agencyJoined'] as const;

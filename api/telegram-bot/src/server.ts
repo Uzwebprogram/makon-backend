@@ -4,7 +4,7 @@ import { header, ok, onShutdown, Router, sameSecret, serve } from '../../lib/htt
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { int, intList, oneOf, reqStr } from '../../lib/valid.ts';
-import { cardText, compose, digestText, fill, offerText, sameOrigin, T, TEMPLATES, type Card, type Template } from './messages.ts';
+import { cardText, compose, digestText, fill, footerConfig, offerText, sameOrigin, T, TEMPLATES, withFooter, type Card, type Template, type TextLink } from './messages.ts';
 
 /**
  * Telegram bot: answers /start with a button that opens the mini-app, and delivers Radar messages.
@@ -24,6 +24,8 @@ const gatewayUrl = url('GATEWAY_URL', '');
 const accountsUrl = url('ACCOUNTS_URL', '');
 // Кабинет риелтора/агентства: a web_app button opens it signed in (Telegram signs the launch data)
 const cabinetUrl = url('CABINET_URL', '');
+// Makon's signature under flat posts (link to the mini-app, @channel, @bot); empty settings leave posts unsigned
+const footer = footerConfig({ appLink: optional('TELEGRAM_APP_LINK'), bot: optional('TELEGRAM_BOT_USERNAME'), channel: optional('TELEGRAM_CHANNEL') });
 // event id -> time; best-effort dedupe on top of the senders' outboxes
 const sent = new Map<string, number>();
 
@@ -107,14 +109,15 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
     [{ text: T.viewAll[lang].replace('{n}', String(Math.min(d.count, 10))), callback_data: `dg:${d.digest_id}` }],
     ...(d.offers ? [[{ text: `${T.openOffers[lang]} (${d.offers})`, web_app: { url: appUrl('offers') } }]] : []),
   ] };
-  return postCards(chatId, cards, text, button, eventId);
+  return postCards(chatId, cards, text, button, eventId, lang);
 }
 
 /**
  * One post for several flats, the way Makon's own picks arrive: an album with one photo per flat and the text
  * right under it with the buttons; one photo becomes a photo message with the text as caption; no photo, text alone.
  */
-async function postCards(chatId: number, cards: Card[], text: string, button: unknown, eventId: string): Promise<unknown> {
+async function postCards(chatId: number, cards: Card[], body: string, button: unknown, eventId: string, lang: Lang): Promise<unknown> {
+  const { text, entities } = withFooter(body, lang, footer);
   const files = new Map<string, Buffer>();
   const withPhoto: { card: Card; media: string }[] = [];
   const inputs = await Promise.all(cards.map((c, i) => photoInput(c, `p${i}`, files)));
@@ -122,7 +125,7 @@ async function postCards(chatId: number, cards: Card[], text: string, button: un
 
   if (withPhoto.length >= 2 && sent.has(eventId + ':album')) {
     // a retry after the album went out but the text did not: send only the text
-    return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+    return tg('sendMessage', { chat_id: chatId, text, entities, reply_markup: button, disable_web_page_preview: true });
   }
   if (withPhoto.length >= 2) {
     const res = await tg('sendMediaGroup', { chat_id: chatId, media: withPhoto.map(x => ({ type: 'photo', media: x.media })) }, files);
@@ -130,15 +133,15 @@ async function postCards(chatId: number, cards: Card[], text: string, button: un
     sent.set(eventId + ':album', Date.now());
     (res?.result ?? []).forEach((m: any, i: number) => { const id = lastFileId(m); if (id && withPhoto[i]) rememberFile(withPhoto[i].card.photo!, id); });
     await sleep(300);
-    return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+    return tg('sendMessage', { chat_id: chatId, text, entities, reply_markup: button, disable_web_page_preview: true });
   }
   if (withPhoto.length === 1) {
-    const res = await tg('sendPhoto', { chat_id: chatId, photo: withPhoto[0].media, caption: text, reply_markup: button }, files);
+    const res = await tg('sendPhoto', { chat_id: chatId, photo: withPhoto[0].media, caption: text, caption_entities: entities, reply_markup: button }, files);
     const id = res && res !== 'blocked' ? lastFileId(res.result) : undefined;
     if (id) rememberFile(withPhoto[0].card.photo!, id);
     return res;
   }
-  return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+  return tg('sendMessage', { chat_id: chatId, text, entities, reply_markup: button, disable_web_page_preview: true });
 }
 
 /**
@@ -150,7 +153,7 @@ async function sendOffer(chatId: number, lang: Lang, d: { listings: Card[]; from
   const text = offerText(lang, cards, d.from_kind, d.message);
   const n = Math.max(cards.length, 1);
   const button = { inline_keyboard: [[{ text: `${T.openOffers[lang]} (${n})`, web_app: { url: appUrl('offers') } }]] };
-  return postCards(chatId, cards, text, button, eventId);
+  return postCards(chatId, cards, text, button, eventId, lang);
 }
 
 /**
@@ -164,13 +167,14 @@ async function sendOne(chatId: number, lang: Lang, digestId: string, c: Card & {
   if (index + 1 < count) rows.push([{ text: T.next[lang].replace('{i}', String(index + 2)).replace('{n}', String(count)), callback_data: `dn:${digestId}:${index + 1}` }]);
   else if (total > count) rows.push([{ text: T.moreInApp[lang].replace('{n}', String(total - count)), web_app: { url: appUrl('radar') } }]);
   const reply_markup = { inline_keyboard: rows };
-  const caption = cardText(c, lang);
+  // the album's caption is what people forward: sign it with a link that opens this flat
+  const { text: caption, entities } = withFooter(cardText(c, lang), lang, footer, `listing/${c.id}`);
   const position = T.position[lang].replace('{i}', String(index + 1)).replace('{n}', String(count));
   const paths = [...new Set([c.photo, ...(c.photos ?? [])].filter((p): p is string => Boolean(p)))].slice(0, 10);
   const files = new Map<string, Buffer>();
   const media = (await Promise.all(paths.map((p, i) => photoInput({ ...c, photo: p }, `p${i}`, files)))).map((m, i) => ({ m, p: paths[i] })).filter(x => x.m);
   if (media.length >= 2) {
-    const res = await tg('sendMediaGroup', { chat_id: chatId, media: media.map((x, i) => ({ type: 'photo', media: x.m, ...(i === 0 ? { caption } : {}) })) }, files);
+    const res = await tg('sendMediaGroup', { chat_id: chatId, media: media.map((x, i) => ({ type: 'photo', media: x.m, ...(i === 0 ? { caption, caption_entities: entities } : {}) })) }, files);
     if (res === 'blocked') return;
     (res?.result ?? []).forEach((msg: any, i: number) => { const id = lastFileId(msg); if (id && media[i]) rememberFile(media[i].p, id); });
     await sleep(300);
@@ -178,8 +182,8 @@ async function sendOne(chatId: number, lang: Lang, digestId: string, c: Card & {
     return;
   }
   const res = media.length
-    ? await tg('sendPhoto', { chat_id: chatId, photo: media[0].m, caption: `${caption}\n\n${position}`, reply_markup }, files)
-    : await tg('sendMessage', { chat_id: chatId, text: `${caption}\n\n${position}`, reply_markup });
+    ? await tg('sendPhoto', { chat_id: chatId, photo: media[0].m, caption: `${caption}\n\n${position}`, caption_entities: entities, reply_markup }, files)
+    : await tg('sendMessage', { chat_id: chatId, text: `${caption}\n\n${position}`, entities, reply_markup, disable_web_page_preview: true });
   const id = media.length && res && res !== 'blocked' ? lastFileId(res.result) : undefined;
   if (id) rememberFile(media[0].p, id);
 }
