@@ -9,6 +9,7 @@ import { enqueue, firstTime, startDispatcher } from '../../lib/outbox.ts';
 import { bool, date, int, intList, oneOf, only, qOne, str, uuidParam } from '../../lib/valid.ts';
 import { AUTO, parseQuiet, startDigest } from './digest.ts';
 import { backfillRequest, matchListing, type ListingSnapshot } from './matching.ts';
+import { offerInput, planBatch } from './offers.ts';
 
 /**
  * Radar: saved searches, matches pushed to Telegram, and counter-offers from owners and realtors
@@ -261,11 +262,8 @@ r.get('/v1/requests/feed', async c => {
 r.post('/v1/requests/:id/offers', async c => {
   const who = customer(c.who);
   const id = uuidParam(c.params.id);
-  const b = await c.json();
-  only(b, ['listing_id', 'message']);
-  const listingId = int(b, 'listing_id', { min: 1, optional: true });
-  const message = str(b, 'message', { max: 500, optional: true });
-  if (!listingId && !message) throw new Fail('VALIDATION_ERROR', { field: 'listing_id', reason: 'required' });
+  // one flat (listing_id), several (listing_ids, up to OFFER_BATCH_MAX) or a message alone
+  const { listingIds, message } = offerInput(await c.json());
   let kind: FromKind = 'owner';
   let limit: number = QUOTA.owner;
   if (c.who.accountKind === 'realtor') {
@@ -274,24 +272,33 @@ r.post('/v1/requests/:id/offers', async c => {
     // the tariff's own limit (Деньги → Тарифы) wins over the env default
     limit = typeof me?.offers_per_day === 'number' ? me.offers_per_day : QUOTA[kind];
   }
-  let snapshot: unknown = null;
-  if (listingId) {
-    // only one's own listing can be offered: listings returns it only when the sender is its author
-    const res = await callService<{ items: unknown[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, requestId: c.requestId, body: { ids: [listingId], author_id: who } });
-    snapshot = res.items[0] ?? null;
-    if (!snapshot) throw new Fail('FORBIDDEN', { field: 'listing_id', reason: 'not_own_listing' });
+  const snapshots = new Map<number, Record<string, unknown>>();
+  if (listingIds.length) {
+    // only one's own listings can be offered: listings returns them only when the sender is their author
+    const res = await callService<{ items: Record<string, unknown>[] }>(listingsUrl, '/internal/v1/listings/lookup', { token: internalToken, requestId: c.requestId, body: { ids: listingIds, author_id: who } });
+    for (const x of res.items) snapshots.set(Number(x.id), x);
+    if (listingIds.some(l => !snapshots.has(l))) throw new Fail('FORBIDDEN', { field: 'listing_id', reason: 'not_own_listing' });
   }
   return tx(pool, async db => {
     const req = (await db.query(`SELECT id, account_id, owners_only, status FROM radar.request WHERE id = $1 FOR UPDATE`, [id])).rows[0];
     if (!req || req.status !== 'active' || req.account_id === who) throw new Fail('NOT_FOUND');
     if (kind !== 'owner' && req.owners_only) throw new Fail('FORBIDDEN', { reason: 'owners_only' });
     const used = Number((await db.query(`SELECT count(*) FROM radar.offer WHERE request_id = $1 AND from_kind = $2 AND created_at::date = current_date`, [id, kind])).rows[0].count);
-    if (used >= limit) throw new Fail('OFFER_QUOTA_EXCEEDED', { kind, limit });
-    const offerId = uuidv7();
-    await db.query(`INSERT INTO radar.offer (id, request_id, from_account_id, from_kind, listing_id, listing_snapshot, message) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [offerId, id, who, kind, listingId ?? null, snapshot, message ?? null]);
-    await enqueue(db, S, 'notify.offer', { account_id: req.account_id, offer_id: offerId, request_id: id, listing: snapshot });
-    return ok({ id: offerId, status: 'new', from_kind: kind }, 201);
+    const already = listingIds.length ? (await db.query(`SELECT listing_id FROM radar.offer WHERE request_id = $1 AND from_account_id = $2 AND listing_id = ANY($3::bigint[])`,
+      [id, who, listingIds])).rows.map(x => Number(x.listing_id)) : [];
+    const { send, skipped } = planBatch(listingIds, already, used, limit, kind);
+    // each flat is its own offer (the client answers each one, like Makon's own picks); a bare message is one offer
+    const ids: string[] = [];
+    for (const listingId of send.length ? send : [null]) {
+      const offerId = uuidv7();
+      await db.query(`INSERT INTO radar.offer (id, request_id, from_account_id, from_kind, listing_id, listing_snapshot, message) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [offerId, id, who, kind, listingId, listingId === null ? null : snapshots.get(listingId), message ?? null]);
+      ids.push(offerId);
+    }
+    const cards = send.map(l => snapshots.get(l)!);
+    // one Telegram post for the whole batch: the flats in the same format as Makon's own picks, marked as the sender's
+    await enqueue(db, S, 'notify.offer', { account_id: req.account_id, offer_id: ids[0], offer_ids: ids, request_id: id, from_kind: kind, listing: cards[0] ?? null, listings: cards, message: message ?? null });
+    return ok({ id: ids[0], ids, status: 'new', from_kind: kind, count: ids.length, skipped }, 201);
   });
 });
 r.get('/v1/me/sent-offers', async c => {

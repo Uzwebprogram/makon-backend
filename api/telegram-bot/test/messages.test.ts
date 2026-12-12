@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cardText, digestText, fill, sameOrigin, type Card } from '../src/messages.ts';
+import { cardText, digestText, fill, offerText, sameOrigin, type Card } from '../src/messages.ts';
 
 const card = (x: Partial<Card> = {}): Card => ({
   id: 7, rooms: 2, area: 54, floor: 5, floors: 9, price_usd: 550, district: { name: 'Юнусабад' }, landmark: 'Мегапланет',
@@ -54,4 +54,27 @@ test('agency notices are filled in the recipient language', () => {
   assert.match(fill('agencyJoined', 'ru', { name: 'Дилноза Юсупова' }), /^Дилноза Юсупова принял\(а\)/);
   assert.match(fill('agencyJoined', 'en', { name: ' ' }), /^An agent accepted/);
   assert.doesNotMatch(fill('agencyInvite', 'ru', {}), /\{/);
+});
+
+test('realtor offer: one flat gets the same card as Makon picks, marked as from a realtor', () => {
+  const t = offerText('uz', [card({ owner_kind: 'realtor', commission_pct: 50 })], 'realtor_paid', '  Ertaga ko‘rsata olaman ');
+  assert.match(t, /^🤝 Rieltor so‘rovingizga kvartira taklif qildi/);
+  assert.ok(t.includes(cardText(card({ owner_kind: 'realtor', commission_pct: 50 }), 'uz')));
+  assert.match(t, /💬 Ertaga ko‘rsata olaman\n/);
+  assert.match(t, /«Qiziq»/);
+});
+
+test('several flats: one line each, the head counts them; an owner is named as the owner', () => {
+  const t = offerText('ru', [card(), card({ id: 8, rooms: 3, price_usd: 420, district: { name: 'Чиланзар' } })], 'realtor_free');
+  assert.match(t, /^🤝 Риелтор предложил 2 квартиры по вашему запросу/);
+  assert.match(t, /от \$420 в месяц/);
+  assert.match(t, /1\. 2-комнатная квартира · Юнусабад · \$550/);
+  assert.match(t, /2\. 3-комнатная квартира · Чиланзар · \$420/);
+  assert.doesNotMatch(t, /💬/);
+  assert.match(offerText('en', [card()], 'owner'), /^🤝 An owner offered a flat/);
+  assert.match(offerText('uz', [card(), card(), card()], 'realtor_paid'), /3 ta kvartira taklif qildi/);
+});
+
+test('a note alone still says who wrote it', () => {
+  assert.match(offerText('ru', [], 'realtor_paid', 'Есть вариант'), /^🤝 Риелтор написал по вашему запросу\n\n💬 Есть вариант/);
 });

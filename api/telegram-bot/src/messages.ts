@@ -17,6 +17,11 @@ export const T = {
   position: { uz: '{i}/{n} kvartira', ru: 'Квартира {i} из {n}', en: 'Flat {i} of {n}' } as L,
   lastOne: { uz: 'Bu tanlovdagi oxirgi kvartira.', ru: 'Это последняя квартира подборки.', en: 'That was the last flat of this selection.' } as L,
   moreInApp: { uz: 'Yana {n} ta kvartira ilovada', ru: 'Ещё {n} в приложении', en: '{n} more in the app' } as L,
+  offerFromRealtor: { uz: '🤝 Rieltor so‘rovingizga {n} taklif qildi', ru: '🤝 Риелтор предложил {n} по вашему запросу', en: '🤝 A realtor offered {n} for your request' } as L,
+  offerFromOwner: { uz: '🤝 Uy egasi so‘rovingizga {n} taklif qildi', ru: '🤝 Хозяин предложил {n} по вашему запросу', en: '🤝 An owner offered {n} for your request' } as L,
+  offerNoteRealtor: { uz: '🤝 Rieltor so‘rovingiz bo‘yicha xabar yubordi', ru: '🤝 Риелтор написал по вашему запросу', en: '🤝 A realtor wrote about your request' } as L,
+  offerNoteOwner: { uz: '🤝 Uy egasi so‘rovingiz bo‘yicha xabar yubordi', ru: '🤝 Хозяин написал по вашему запросу', en: '🤝 An owner wrote about your request' } as L,
+  offerHint: { uz: '✅ «Takliflar»da «Qiziq» tugmasini bosing, kontakt ochiladi', ru: '✅ В «Предложениях» нажмите «Интересно», и контакт откроется', en: '✅ In Offers tap «Interested» to open the contact' } as L,
   openOffers: { uz: 'Takliflar', ru: 'Предложения', en: 'Offers' } as L,
   openRadar: { uz: 'Radarni ochish', ru: 'Открыть Радар', en: 'Open Radar' } as L,
   gone: { uz: 'Bu tanlov eskirgan. Yangi kvartiralar ilovada.', ru: 'Эта подборка устарела. Свежие квартиры в приложении.', en: 'This selection has expired. Fresh flats are in the app.' } as L,
@@ -153,5 +158,36 @@ export function cardText(c: Card, lang: Lang): string {
   if (facts.length) lines.push(`📐 ${facts.join(' · ')}`);
   if (c.owner_kind === 'realtor') lines.push(`👤 ${T.realtor[lang].replace('{p}', String(c.commission_pct ?? 50))}`);
   else if (c.owner_kind === 'owner' || c.owner_kind === 'verified') lines.push(`👤 ${T.owner[lang]}`);
+  return lines.join('\n');
+}
+
+const flats = (n: number, lang: Lang) => lang === 'ru' ? (n === 1 ? 'квартиру' : `${n} ${plural(n, 'квартиру', 'квартиры', 'квартир')}`)
+  : lang === 'uz' ? (n === 1 ? 'kvartira' : `${n} ta kvartira`) : (n === 1 ? 'a flat' : `${n} flats`);
+
+/**
+ * A realtor's or owner's offer to a client's request, in the same format as Makon's own picks (the digest):
+ * the flats' photos above, then the text. One flat gets its full card; several get one line each.
+ * Only the head line says who sent it. The sender's note is quoted as is (Telegram shows it as plain text).
+ */
+export function offerText(lang: Lang, cards: Card[], fromKind: string, message?: string | null): string {
+  const realtor = fromKind !== 'owner';
+  const note = (message ?? '').trim().slice(0, 500);
+  const lines: string[] = [];
+  if (!cards.length) lines.push((realtor ? T.offerNoteRealtor : T.offerNoteOwner)[lang]);
+  else lines.push((realtor ? T.offerFromRealtor : T.offerFromOwner)[lang].replace('{n}', flats(cards.length, lang)), '');
+  if (cards.length === 1) lines.push(cardText(cards[0], lang));
+  else if (cards.length > 1) {
+    const prices = cards.map(c => c.price_usd).filter(p => p > 0);
+    const districts = [...new Set(cards.map(c => c.district?.name).filter(Boolean))].slice(0, 3) as string[];
+    if (districts.length) lines.push(`📍 ${districts.join(', ')}`);
+    if (prices.length) lines.push(`💵 ${lang === 'ru' ? 'от ' + usd(Math.min(...prices)) + ' в месяц' : lang === 'uz' ? 'oyiga ' + usd(Math.min(...prices)) + ' dan' : 'from ' + usd(Math.min(...prices)) + ' per month'}`);
+    lines.push('');
+    cards.forEach((c, i) => {
+      const title = c.rooms > 0 ? T.flat[lang].replace('{r}', String(c.rooms)) : (lang === 'ru' ? 'Студия' : lang === 'uz' ? 'Studiya' : 'Studio');
+      lines.push(`${i + 1}. ${[title, c.district?.name, usd(c.price_usd)].filter(Boolean).join(' · ')}`);
+    });
+  }
+  if (note) lines.push('', `💬 ${note}`);
+  lines.push('', T.offerHint[lang]);
   return lines.join('\n');
 }

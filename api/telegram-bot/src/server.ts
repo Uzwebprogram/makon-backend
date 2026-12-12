@@ -4,7 +4,7 @@ import { header, ok, onShutdown, Router, sameSecret, serve } from '../../lib/htt
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { int, intList, oneOf, reqStr } from '../../lib/valid.ts';
-import { cardText, compose, digestText, fill, sameOrigin, T, TEMPLATES, type Card, type Template } from './messages.ts';
+import { cardText, compose, digestText, fill, offerText, sameOrigin, T, TEMPLATES, type Card, type Template } from './messages.ts';
 
 /**
  * Telegram bot: answers /start with a button that opens the mini-app, and delivers Radar messages.
@@ -107,6 +107,14 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
     [{ text: T.viewAll[lang].replace('{n}', String(Math.min(d.count, 10))), callback_data: `dg:${d.digest_id}` }],
     ...(d.offers ? [[{ text: `${T.openOffers[lang]} (${d.offers})`, web_app: { url: appUrl('offers') } }]] : []),
   ] };
+  return postCards(chatId, cards, text, button, eventId);
+}
+
+/**
+ * One post for several flats, the way Makon's own picks arrive: an album with one photo per flat and the text
+ * right under it with the buttons; one photo becomes a photo message with the text as caption; no photo, text alone.
+ */
+async function postCards(chatId: number, cards: Card[], text: string, button: unknown, eventId: string): Promise<unknown> {
   const files = new Map<string, Buffer>();
   const withPhoto: { card: Card; media: string }[] = [];
   const inputs = await Promise.all(cards.map((c, i) => photoInput(c, `p${i}`, files)));
@@ -131,6 +139,18 @@ async function sendDigest(chatId: number, lang: Lang, d: { digest_id: string; co
     return res;
   }
   return tg('sendMessage', { chat_id: chatId, text, reply_markup: button, disable_web_page_preview: true });
+}
+
+/**
+ * A realtor's or owner's offer: the same post as Makon's picks (photos, then the text), with the sender named in
+ * the head line and a button to the client's Offers, where each flat waits for «Интересно».
+ */
+async function sendOffer(chatId: number, lang: Lang, d: { listings: Card[]; from_kind: string; message?: string | null }, eventId: string): Promise<unknown> {
+  const cards = d.listings.slice(0, 10);
+  const text = offerText(lang, cards, d.from_kind, d.message);
+  const n = Math.max(cards.length, 1);
+  const button = { inline_keyboard: [[{ text: `${T.openOffers[lang]} (${n})`, web_app: { url: appUrl('offers') } }]] };
+  return postCards(chatId, cards, text, button, eventId);
 }
 
 /**
@@ -302,6 +322,12 @@ r.post('/internal/v1/send', async c => {
     // one line per hourly post, so "the post did not come" can be checked in the logs
     log(res === 'blocked' ? 'warn' : 'info', res === 'blocked' ? 'digest not delivered: user blocked the bot' : 'digest sent',
       { account_id: data.account_id ?? null, digest_id: data.digest_id, listings: data.listings.length, offers: Number(data.offers) || 0 });
+  } else if (kind === 'offer' && typeof data.from_kind === 'string') {
+    // older events carry one listing; batches carry listings
+    const listings: Card[] = Array.isArray(data.listings) ? data.listings : data.listing ? [data.listing] : [];
+    const res = await sendOffer(chatId, lang, { listings, from_kind: data.from_kind, message: typeof data.message === 'string' ? data.message : null }, eventId);
+    log(res === 'blocked' ? 'warn' : 'info', res === 'blocked' ? 'offer not delivered: user blocked the bot' : 'offer sent',
+      { account_id: data.account_id ?? null, request_id: data.request_id ?? null, listings: listings.length, from_kind: data.from_kind });
   } else {
     const m = compose(kind, lang, data);
     await tg('sendMessage', { chat_id: chatId, text: m.text, reply_markup: appButton(lang, m.path, T.look[lang]), disable_web_page_preview: true });
