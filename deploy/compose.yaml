@@ -25,6 +25,7 @@ services:
     environment:
       RAILWAY_PUBLIC_DOMAIN: ${AUTH_DOMAIN:?}
       PORT: "8080"
+      KC_CACHE: local                                  # one node: no cluster discovery
       JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m -XX:ReservedCodeCacheSize=64m"
     volumes: [ "/srv/makon/keycloak:/opt/keycloak/data/h2" ]
     mem_limit: 900m
