@@ -1,0 +1,26 @@
+# Test copy (dev branch) next to production on the same VPS: its own database and files, the production Keycloak
+# (same staff logins), the old test bot, no collector/parsers (they would scrape the same sources twice).
+#   docker compose -f compose.dev.yaml up -d --build      (env: deploy/dev.env, data: /srv/makon-dev)
+# Caddy of the production stack serves it: dev-api -> backend-dev, dev/dev-admin/dev-cabinet -> /srv/makon/www-dev/*.
+name: makon-dev
+services:
+  backend-dev:
+    build: { context: .., dockerfile: Dockerfile }
+    restart: unless-stopped
+    env_file: dev.env
+    environment:
+      PORT: "8080"
+      DATA_DIR: /data
+      RAILWAY_PUBLIC_DOMAIN: ${DEV_API_DOMAIN:-dev-api.kalito.uz}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ISSUER_BASE: https://${AUTH_DOMAIN:-auth.kalito.uz}
+      TRUST_PROXY_HOPS: "1"
+      COLLECTOR: "off"
+      PARSERS: "off"
+    volumes: [ "/srv/makon-dev/data:/data" ]
+    mem_limit: 1500m
+    networks: [ makon ]
+    logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }
+
+networks:
+  makon: { external: true, name: makon_default }

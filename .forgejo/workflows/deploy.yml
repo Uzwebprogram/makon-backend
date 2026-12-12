@@ -1,0 +1,30 @@
+# main -> production, dev -> test copy (dev-api.kalito.uz). Runs on the VPS runner (label "vps").
+name: test and deploy
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: vps
+    steps:
+      - name: typecheck and unit tests (api)
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
+          git -c "http.extraHeader=Authorization: token $FORGEJO_TOKEN" clone -q "${{ github.server_url }}/${{ github.repository }}.git" "$W/src"
+          git -C "$W/src" checkout -q --detach "${{ github.sha }}"
+          docker run --rm -u "$(id -u):$(id -g)" -v "$W/src:/w" -w /w/api -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+            node:24-bookworm-slim sh -c "npm ci --no-audit --no-fund && npm run typecheck && npm test"
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: vps
+    steps:
+      - name: deploy ${{ github.ref_name }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash /opt/makon/makon-backend/deploy/ci-deploy.sh "${{ github.ref_name }}" "${{ github.sha }}"

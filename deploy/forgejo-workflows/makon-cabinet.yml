@@ -1,0 +1,17 @@
+# Copy to makon-cabinet/.forgejo/workflows/deploy.yml. main -> kalito.uz, dev -> dev-* domains. Runs on the VPS runner.
+name: build and deploy
+on:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: vps
+    steps:
+      - name: build and deploy ${{ github.ref_name }}
+        env:
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          bash /opt/makon/makon-backend/deploy/ci-frontend.sh cabinet "${{ github.repository }}" "${{ github.ref_name }}" "${{ github.sha }}"
+
