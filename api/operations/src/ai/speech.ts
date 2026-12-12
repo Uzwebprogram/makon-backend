@@ -1,5 +1,5 @@
 /**
- * Text normalisation for Makonchik's voice: what the robot says is written for the screen («15% arzon», «$550»,
+ * Text normalisation for Kiki's voice: what the robot says is written for the screen («15% arzon», «$550»,
  * «21/22 qavat», «1 200 000 so‘m»), but a voice reads symbols badly or skips them (Azure's Uzbek voice drops «%»).
  * prepare() runs on the whole text before it is cut into phrases; verbalize() runs on each phrase and returns
  * exactly what the voice is given.

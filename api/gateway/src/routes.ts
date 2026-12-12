@@ -42,6 +42,7 @@ export const ROUTES: Route[] = [
   { prefix: /^\/v1\/admin\/moderation$/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(listings|reports|duplicates|districts|complexes|agents|selection)(\/|$)/, upstream: 'listings', auth: 'staff' },
   { prefix: /^\/v1\/admin\/(stats|audit)\/listings$/, upstream: 'listings', auth: 'staff' },
+  { prefix: /^\/v1\/admin\/stats\/followups$/, upstream: 'listings', auth: 'staff' },
   // Radar
   { prefix: /^\/v1\/me\/(radar|requests|offers|sent-offers)(\/|$)/, upstream: 'radar', auth: 'client' },
   { prefix: /^\/v1\/requests\//, upstream: 'radar', auth: 'client' },
