@@ -35,7 +35,7 @@ const kc = new KeycloakAdmin({
 
 const SUPPORT = ['SUPPORT', 'MARKETER', 'MODERATOR'];
 const ACCOUNT_COLS = `a.id, a.telegram_id, a.first_name, a.last_name, a.username, a.photo_url, a.lang, a.notify_mode, a.kind, a.status, a.phone, a.phone_verified_at,
-  a.blocked_reason, a.rating, a.rating_count, a.created_at, a.last_seen_at`;
+  a.blocked_reason, a.rating, a.rating_count, a.created_at, a.last_seen_at, a.followups_off`;
 
 function me(a: Record<string, any>) {
   return {
@@ -313,7 +313,7 @@ r.patch('/v1/admin/staff/:id', async c => {
 r.get('/internal/v1/accounts/:id', async (c: Ctx) => {
   const a = await loadAccount(uuidParam(c.params.id));
   return ok({ id: a.id, telegram_id: Number(a.telegram_id), lang: a.lang, notify_mode: a.notify_mode, status: a.status, first_name: a.first_name, kind: a.kind,
-    username: a.username, phone: a.phone_verified_at ? a.phone : null, agency: a.agency ?? null });
+    username: a.username, phone: a.phone_verified_at ? a.phone : null, agency: a.agency ?? null, followups_off: Boolean(a.followups_off) });
 });
 r.post('/internal/v1/accounts/lookup', async c => {
   const b = await c.json();
@@ -323,6 +323,49 @@ r.post('/internal/v1/accounts/lookup', async c => {
       CASE WHEN a.phone_verified_at IS NOT NULL THEN a.phone END AS contact_phone
     FROM accounts.account a LEFT JOIN accounts.realtor_profile r ON r.account_id = a.id LEFT JOIN accounts.plan p ON p.code = r.plan WHERE a.id = ANY($1::uuid[])`, [ids])).rows;
   return ok({ items: rows });
+});
+
+// ---- the bot (Kiki) ----------------------------------------------------------------------------
+// Answers asked in the bot: where people heard about Kalito, and Kiki's after-call questions.
+const HEARD = ['tg_channel', 'friend', 'instagram', 'tiktok', 'youtube', 'google', 'realtor', 'other', 'skip'] as const;
+const botView = (a: Record<string, any>, isNew = false) => ({
+  id: a.id, lang: a.lang, kind: a.kind, status: a.status, heard_from: a.heard_from ?? null, heard_asked: Boolean(a.heard_asked_at),
+  followups_off: Boolean(a.followups_off), is_new: isNew,
+});
+/** A /start or any message in the bot: the person becomes an account (same as a mini-app sign-in), with their start code. */
+r.post('/internal/v1/bot/user', async c => {
+  const b = await c.json();
+  const telegramId = Number(b.telegram_id);
+  if (!Number.isSafeInteger(telegramId) || telegramId < 1) throw new Fail('VALIDATION_ERROR', { field: 'telegram_id' });
+  const lang = ['uz', 'ru', 'en'].includes(String(b.language_code)) ? String(b.language_code) : 'ru';
+  const s = (k: string, max: number) => (typeof b[k] === 'string' ? (b[k] as string).slice(0, max) : null);
+  const row = (await pool.query(
+    `INSERT INTO accounts.account (id, telegram_id, first_name, last_name, username, lang, allows_write_to_pm, bot_started_at)
+     VALUES ($1, $2, $3, $4, $5, $6, true, CASE WHEN $7 THEN now() END)
+     ON CONFLICT (telegram_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, username = excluded.username,
+       allows_write_to_pm = true, last_seen_at = now(), bot_started_at = coalesce(accounts.account.bot_started_at, excluded.bot_started_at)
+     RETURNING *, (xmax = 0) AS inserted`,
+    [uuidv7(), telegramId, s('first_name', 64) ?? '', s('last_name', 64) ?? '', s('username', 64), lang, b.start === true])).rows[0];
+  await pool.query(`INSERT INTO accounts.activity_day (account_id) VALUES ($1) ON CONFLICT DO NOTHING`, [row.id]);
+  if (row.inserted && typeof b.start_param === 'string') await attribute(pool, row.id, b.start_param).catch(() => {});
+  return ok(botView(row, row.inserted));
+});
+/** Settings changed from the bot: language, the survey answer (once), Kiki's questions off. */
+r.post('/internal/v1/bot/prefs', async c => {
+  const b = await c.json();
+  const telegramId = Number(b.telegram_id);
+  if (!Number.isSafeInteger(telegramId) || telegramId < 1) throw new Fail('VALIDATION_ERROR', { field: 'telegram_id' });
+  const lang = oneOf(b, 'lang', ['uz', 'ru', 'en'] as const, true);
+  const heard = oneOf(b, 'heard_from', HEARD, true);
+  const off = bool(b, 'followups_off', true);
+  const row = (await pool.query(`UPDATE accounts.account SET lang = coalesce($2, lang),
+      heard_from = CASE WHEN heard_from IS NULL AND $3::text IS NOT NULL THEN $3 ELSE heard_from END,
+      heard_at = CASE WHEN heard_from IS NULL AND $3::text IS NOT NULL THEN now() ELSE heard_at END,
+      heard_asked_at = CASE WHEN $4 THEN coalesce(heard_asked_at, now()) ELSE heard_asked_at END,
+      followups_off = coalesce($5, followups_off)
+    WHERE telegram_id = $1 RETURNING *`, [telegramId, lang ?? null, heard ?? null, b.heard_asked === true, off ?? null])).rows[0];
+  if (!row) throw new Fail('NOT_FOUND');
+  return ok(botView(row));
 });
 
 registerGrowth(r, pool, { botUrl, internalToken, appLink });

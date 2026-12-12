@@ -107,9 +107,16 @@ r.get('/v1/me/requests', async c => {
   const rows = (await pool.query(`SELECT ${REQ_COLS} FROM radar.request r WHERE r.account_id = $1 AND r.status <> 'closed' ORDER BY r.created_at DESC`, [who])).rows;
   return ok({ items: rows.map(view), max_active: MAX_ACTIVE });
 });
-r.post('/v1/me/requests', async c => {
-  const who = customer(c.who);
-  const x = requestInput(await c.json(), false);
+r.post('/v1/me/requests', async c => ok(await createRequest(customer(c.who), requestInput(await c.json(), false)), 201));
+// The bot (Kiki) turns a Radar on for a person from three taps or a line of text: same rules and limit as the app.
+r.post('/internal/v1/requests', async c => {
+  const b = await c.json();
+  const who = uuidParam(String(b.account_id ?? ''), 'account_id');
+  const { account_id: _, ...rest } = b;
+  return ok(await createRequest(who, requestInput(rest, false)), 201);
+});
+
+async function createRequest(who: string, x: ReturnType<typeof requestInput>) {
   const id = uuidv7();
   return tx(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['radar:' + who]);
@@ -119,9 +126,9 @@ r.post('/v1/me/requests', async c => {
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
       [id, who, x.district_ids ?? [], x.rooms ?? [], x.price_min ?? null, x.price_max ?? null, x.move_in ?? null, x.household ?? null, x.show_realtors === false, x.raw_text ?? null]);
     const row = (await db.query(`SELECT ${REQ_COLS} FROM radar.request r WHERE r.id = $1`, [id])).rows[0];
-    return ok(view(row), 201);
+    return view(row);
   }).finally(() => backfill(id));
-});
+}
 
 /** Flats already in the feed for a new, edited or re-enabled Radar; runs after the reply, failures only logged. */
 function backfill(requestId: string) {

@@ -5,7 +5,7 @@ import type { Ai } from './core.ts';
 import { prepare, verbalize } from './speech.ts';
 
 /**
- * Makonchik's voice: Azure AI Speech neural voices (natural Uzbek and Russian), called over REST.
+ * Kiki's voice: Azure AI Speech neural voices (natural Uzbek and Russian), called over REST.
  * Env: AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (e.g. northeurope); voices TTS_VOICE_UZ / _RU / _EN, TTS_PITCH / TTS_RATE; TTS=off.
  * Text is normalised for speech first (speech.ts: numbers, %, prices, dates and symbols become words in Uzbek).
  * Speech is cut into short phrases (segments()), each synthesised once and kept in operations.tts_cache; answers are
@@ -16,7 +16,7 @@ export type { Lang } from './speech.ts';
 import type { Lang } from './speech.ts';
 
 const VOICES: Record<Lang, string> = {
-  // Makonchik is a boy robot: male voices, lifted a little (pitch/rate below) and given a light metallic tone in the app.
+  // Kiki is a boy robot: male voices, lifted a little (pitch/rate below) and given a light metallic tone in the app.
   // English uses Davis, which has Azure's emotion styles (cheerful, friendly); the Uzbek and Russian neural voices have none.
   uz: process.env.TTS_VOICE_UZ || 'uz-UZ-SardorNeural',
   ru: process.env.TTS_VOICE_RU || 'ru-RU-DmitryNeural',
@@ -112,11 +112,11 @@ export const specific = (text: string) => /\d/.test(text) || /^[\p{Lu}]/u.test(t
  * Texts as the mini-app sends them (src/i18n.ts rb* keys after forSpeech); any phrase they split into is pinned.
  */
 export const FIXED: Record<Lang, string[]> = {
-  uz: ['Salom, men Makonchikman! Sizga uy topishda yordam beraman. Nimani ko‘rsatay? Tanlang, xaritada olib boraman.', 'Mana bu sizga to‘g‘ri keladi!', 'Yana mana bu variant!',
+  uz: ['Salom, men Kikiman! Sizga uy topishda yordam beraman. Nimani ko‘rsatay? Tanlang, xaritada olib boraman.', 'Mana bu sizga to‘g‘ri keladi!', 'Yana mana bu variant!',
     'Hozircha to‘liq mos keladigan kvartira yo‘q.', 'Narx bozor darajasida, ortiqcha to‘lovsiz.', 'Egasining o‘zi ijaraga beradi: vositachisiz.',
     'Tekshirilgan egasi.', 'Komissiyasiz.', 'Yangi: bugun chiqdi.', 'Studiya, siz qidirgandek.', '1 xonali, siz qidirgandek.', '2 xonali, siz qidirgandek.',
     '3 xonali, siz qidirgandek.', '4 xonali, siz qidirgandek.', '1 xonali kvartira.', '2 xonali kvartira.', '3 xonali kvartira.', '4 xonali kvartira.', 'birinchi ham, oxirgi ham emas.', 'keng.'],
-  ru: ['Привет, я Макончик! Помогу найти квартиру. Что показать? Выберите, и я отведу вас на карте.', 'Вот это вам подойдёт!', 'А ещё вот этот вариант!',
+  ru: ['Привет, я Кики! Помогу найти квартиру. Что показать? Выберите, и я отведу вас на карте.', 'Вот это вам подойдёт!', 'А ещё вот этот вариант!',
     'Пока нет квартир, которые подходят полностью.', 'Цена по рынку, без переплаты.', 'Сдаёт сам хозяин: без посредников.',
     'Проверенный хозяин.', 'Без комиссии.', 'Новое: появилось сегодня.', 'Студия, как вы ищете.', '1 комн., как вы ищете.', '2 комн., как вы ищете.', '3 комн., как вы ищете.'],
   en: [],
