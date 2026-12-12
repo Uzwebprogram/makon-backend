@@ -254,7 +254,12 @@ export function registerGrowth(r: Router, pool: Pool, o: { botUrl: string; inter
     }
     const referrals = (await pool.query(`SELECT count(*) FILTER (WHERE referred_by IS NOT NULL)::int AS referred,
         count(DISTINCT referred_by)::int AS referrers FROM accounts.account`)).rows[0];
-    return ok({ days: n, links, by_source: bySource, series: top.concat('other'), daily: Object.values(days_), referrals, app_link: o.appLink || null });
+    // the bot asks once «Where did you hear about Kalito?»: what people say, next to what the links show
+    const heard = (await pool.query(`SELECT heard_from AS answer, count(*)::int AS total,
+        count(*) FILTER (WHERE heard_at > now() - make_interval(days => $1))::int AS period
+      FROM accounts.account WHERE heard_from IS NOT NULL GROUP BY 1 ORDER BY 3 DESC, 2 DESC`, [n])).rows;
+    const asked = Number((await pool.query(`SELECT count(*) FROM accounts.account WHERE heard_asked_at > now() - make_interval(days => $1)`, [n])).rows[0].count);
+    return ok({ days: n, links, by_source: bySource, series: top.concat('other'), daily: Object.values(days_), referrals, app_link: o.appLink || null, heard, heard_asked: asked });
   });
 
   const linkValues = (b: Record<string, unknown>, partial: boolean) => ({

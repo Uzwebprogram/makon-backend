@@ -9,6 +9,7 @@ import { callService } from '../../lib/internal.ts';
 import { startDispatcher } from '../../lib/outbox.ts';
 import { idParam, int, intList, num, oneOf, only, qInt, qOne, qStr, reqStr, str, strList, bool, uuidParam } from '../../lib/valid.ts';
 import { assignAgents, maskContacts, registerAgents } from './agents.ts';
+import { registerFollowups } from './followup.ts';
 import { applyPriceCheck, registerPriceCheck } from './pricecheck.ts';
 import { registerComplexes } from './complexes.ts';
 import { registerRecheck } from './recheck.ts';
@@ -632,6 +633,14 @@ r.get('/v1/admin/export/listings.csv', async c => {
 registerComplexes(r, pool);
 registerAgents(r, pool);
 registerPriceCheck(r, pool);
+registerFollowups(r, pool, { card, cardCols: CARD_COLS });
+// The bot's welcome: how many flats clients can see now and how many came in the last 24 hours.
+r.post('/internal/v1/stats/public', async () => {
+  const { where, args } = feedSql(new URLSearchParams());
+  const row = (await pool.query(`SELECT count(*)::int AS active, count(*) FILTER (WHERE l.first_seen_at > now() - interval '24 hours')::int AS new_24h
+    FROM listings.listing l WHERE ${where}`, args)).rows[0];
+  return ok({ active: row.active, new_24h: row.new_24h });
+});
 registerRecheck(r, pool);
 registerSelection(r, pool);
 registerCollections(r, pool, countFeed);

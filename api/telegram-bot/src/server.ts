@@ -4,6 +4,7 @@ import { header, ok, onShutdown, Router, sameSecret, serve } from '../../lib/htt
 import { callService } from '../../lib/internal.ts';
 import { log } from '../../lib/log.ts';
 import { int, intList, oneOf, reqStr } from '../../lib/valid.ts';
+import { createFlows } from './flows.ts';
 import { cardText, compose, digestText, fill, footerConfig, offerText, sameOrigin, T, TEMPLATES, withFooter, type Card, type Template, type TextLink } from './messages.ts';
 
 /**
@@ -21,6 +22,9 @@ const radarUrl = url('RADAR_URL', '');
 // Photos are fetched from our own gateway (sealed /v1/img paths) and uploaded to Telegram, so Telegram and
 // the client never see the site or channel a flat came from.
 const gatewayUrl = url('GATEWAY_URL', '');
+const listingsUrl = url('LISTINGS_URL', '');
+// the pipeline reads a listing text (rules, then Claude) for Kiki's price check
+const pipelineUrl = url('PIPELINE_URL', '');
 const accountsUrl = url('ACCOUNTS_URL', '');
 // Кабинет риелтора/агентства: a web_app button opens it signed in (Telegram signs the launch data)
 const cabinetUrl = url('CABINET_URL', '');
@@ -207,13 +211,6 @@ async function onDigestButton(q: { id: string; from: { id: number; language_code
 }
 const langOf = (code: unknown): Lang => (code === 'uz' || code === 'en' ? code : 'ru');
 
-async function startText(lang: Lang): Promise<string> {
-  try {
-    const res = await callService<{ items: { lang: string; text: string }[] }>(operationsUrl, '/internal/v1/content/bot.start', { token: internalToken, timeoutMs: 2000 });
-    return res.items.find(x => x.lang === lang)?.text ?? T.start[lang];
-  } catch { return T.start[lang]; }
-}
-
 /**
  * A number or «Это не я» under a cabinet sign-in code: accounts checks it is the same Telegram user and that the
  * number is the one the browser shows (number matching).
@@ -266,6 +263,9 @@ async function advise(chatId: number, userId: number, lang: Lang, text: string):
   await tg('sendMessage', { chat_id: chatId, text: (res.text + left).slice(0, 4000), reply_markup: { inline_keyboard: rows }, disable_web_page_preview: true });
 }
 
+const kiki = createFlows({ tg, appUrl, advise, internalToken, accountsUrl, listingsUrl, radarUrl, pipelineUrl, operationsUrl });
+kiki.setPhotoLoader(loadPhoto);
+
 const r = new Router();
 
 // Telegram calls this through the gateway; it proves itself with the secret_token we set in setWebhook.
@@ -285,26 +285,37 @@ r.post('/v1/telegram/webhook', async c => {
     onDigestButton(cb, dg[1] ?? dg[2], dg[3] ? Number(dg[3]) : 0).catch(err => log('warn', 'digest button failed', { error: String(err) }));
     return ok({ ok: true });
   }
+  if (cb?.data?.startsWith('k:')) {
+    // Kiki's buttons; answered in the background so Telegram gets its 200 at once
+    kiki.onButton(cb as Parameters<typeof kiki.onButton>[0]).catch(err => log('warn', 'kiki button failed', { error: String(err) }));
+    return ok({ ok: true });
+  }
   if (cb?.data === 'ai:new') {
     const lang = langOf(cb.from.language_code);
     await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${cb.from.id}` } }).catch(() => {});
     await tg('answerCallbackQuery', { callback_query_id: cb.id, text: T.aiReset[lang] }).catch(() => {});
     return ok({ ok: true });
   }
-  const msg = update.message as { chat?: { id: number; type?: string }; text?: string; from?: { id: number; language_code?: string } } | undefined;
+  const msg = update.message as { chat?: { id: number; type?: string }; text?: string; caption?: string; forward_origin?: unknown; forward_date?: number;
+    from?: { id: number; first_name?: string; last_name?: string; username?: string; language_code?: string } } | undefined;
+  // a forwarded listing usually comes as a photo with a caption: read the caption as its text
+  if (msg && typeof msg.text !== 'string' && typeof msg.caption === 'string' && (msg.forward_origin || msg.forward_date)) msg.text = msg.caption;
   if (msg?.chat?.id && typeof msg.text === 'string') {
     const lang = langOf(msg.from?.language_code);
     // a reply Telegram refused must not fail the webhook: a 5xx makes Telegram resend the same update again and again
     try {
-      if (msg.text.startsWith('/start')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${await startText(lang)}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
+      const [cmd, ...rest] = msg.text.trim().split(/\s+/);
+      const command = cmd.startsWith('/') ? cmd.toLowerCase().replace(/@\w+$/, '') : '';
+      if (command && msg.from && await kiki.onCommand(msg.chat.id, msg.from, command, rest.join(' ').slice(0, 64))) { /* Kiki's commands */ }
       else if (msg.text.startsWith('/cabinet') && cabinetUrl) await tg('sendMessage', { chat_id: msg.chat.id, text: T.cabinet[lang], reply_markup: { inline_keyboard: [[{ text: T.openCabinet[lang], web_app: { url: cabinetUrl } }]] } });
       else if (msg.text.startsWith('/help')) await tg('sendMessage', { chat_id: msg.chat.id, text: `${T.help[lang]}\n\n${T.aiHint[lang]}`, reply_markup: appButton(lang) });
       else if (msg.text.startsWith('/new')) {
         await callService(operationsUrl, '/internal/v1/ai/advisor/reset', { token: internalToken, body: { subject: `tg:${msg.from?.id ?? msg.chat.id}` } }).catch(() => {});
         await tg('sendMessage', { chat_id: msg.chat.id, text: T.aiReset[lang] });
-      } else if (!msg.text.startsWith('/') && (msg.chat.type ?? 'private') === 'private' && msg.text.trim().length >= 2) {
-        // a question in plain words: the AI advisor answers in the background (it takes a few seconds)
-        advise(msg.chat.id, msg.from?.id ?? msg.chat.id, lang, msg.text).catch(err => log('warn', 'advisor reply failed', { error: String(err) }));
+      } else if (!msg.text.startsWith('/') && (msg.chat.type ?? 'private') === 'private' && msg.text.trim().length >= 2 && msg.from) {
+        // plain words: a search becomes a Radar offer, a listing text a price check, anything else goes to the AI advisor
+        // (in the background: it takes a few seconds)
+        kiki.onText(msg.chat.id, msg.from, msg.text, Boolean(msg.forward_origin ?? msg.forward_date)).catch(err => log('warn', 'kiki reply failed', { error: String(err) }));
       }
     } catch (err) {
       log('warn', 'bot reply failed', { chat_id: msg.chat.id, command: msg.text.startsWith('/') ? msg.text.split(/\s/)[0].slice(0, 32) : null, error: String(err) });
@@ -393,6 +404,7 @@ if (token && webhookUrl && webhookSecret) {
     tg('setWebhook', { url: webhookUrl, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false })
       .then(() => tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Kalito', web_app: { url: miniAppUrl } } }))
       .then(() => log('info', 'webhook registered', { url: webhookUrl, attempt }))
+      .then(() => kiki.setupProfile())
       .catch(err => {
         if (attempt >= 5) { log('error', 'webhook registration failed', { error: String(err), attempt }); return; }
         log('warn', 'webhook registration retry', { error: String(err), attempt });
@@ -401,5 +413,11 @@ if (token && webhookUrl && webhookSecret) {
   void register(1);
 } else {
   log('info', 'bot in log mode or webhook not configured', { has_token: Boolean(token), has_webhook: Boolean(webhookUrl) });
+}
+// Kiki's question the day after a contact was opened: checked every 10 minutes (only sent 10:00-21:00 Tashkent).
+// KIKI_FOLLOWUPS=off stops it.
+if (optional('KIKI_FOLLOWUPS') !== 'off' && listingsUrl && accountsUrl) {
+  const tick = setInterval(() => { kiki.followupsTick().catch(err => log('warn', 'kiki follow-ups failed', { error: String(err) })); }, 10 * 60_000);
+  tick.unref();
 }
 onShutdown(server);

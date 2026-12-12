@@ -15,7 +15,7 @@ export function registerAi(r: Router, pool: Pool, o: { listingsUrl: string; toke
   const deps = { pool, ai, listingsUrl: o.listingsUrl, token: o.token };
   const LANGS = ['uz', 'ru', 'en'] as const;
 
-  // ---- Makonchik's voice: the robot's words read aloud (cached per sentence) ----
+  // ---- Kiki's voice: the robot's words read aloud (cached per sentence) ----
   const tts = new Tts(pool, ai);
   r.post('/v1/me/ai/tts', async c => {
     const who = customer(c.who);

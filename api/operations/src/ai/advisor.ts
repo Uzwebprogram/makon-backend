@@ -79,7 +79,7 @@ Spoken version: only when the client's message ends with the note "(voice)", add
 <speech>
 [warm] ...
 </speech>
-It is what the robot Makonchik says aloud, in the same language and script as the answer, never shown on screen. Talk like a cheerful helper friend: 2 to 5 short spoken sentences, at most 400 characters, the main point first (what you found, the best price, or what to change). No #IDs, no lists, no emoji, no brackets other than the tags; say "dollar" instead of "$". Start every sentence with exactly one mood tag: [joy] good news or a great find, [warm] greeting, empathy or encouragement, [ask] a question to the client, [calm] plain facts or a warning.`;
+It is what the robot Kiki says aloud, in the same language and script as the answer, never shown on screen. Talk like a cheerful helper friend: 2 to 5 short spoken sentences, at most 400 characters, the main point first (what you found, the best price, or what to change). No #IDs, no lists, no emoji, no brackets other than the tags; say "dollar" instead of "$". Start every sentence with exactly one mood tag: [joy] good news or a great find, [warm] greeting, empathy or encouragement, [ask] a question to the client, [calm] plain facts or a warning.`;
 
 const TOOLS: Anthropic.Tool[] = [
   {
