@@ -41,6 +41,7 @@ harden() {
         && "$kc" update realms/makon-staff --config "$cfg" -s bruteForceProtected=true -s failureFactor=5 -s permanentLockout=false \
         && echo "keycloak hardening applied (master + makon-staff brute force protection)" || echo "keycloak hardening failed"
       remember_device "$kc" "$cfg"
+      admin_urls "$kc" "$cfg"
       rm -f "$cfg"; return
     fi
   done
@@ -67,6 +68,22 @@ remember_device() {
     echo "remember device: offline sessions for ${STAFF_REMEMBER_DAYS:-30} days"
   else
     echo "remember device setup failed (client makon-admin or scope offline_access not found)"
+  fi
+}
+# Addresses of the admin panel, comma-separated (e.g. https://admin.kalito.uz/*,https://makon-arm.vercel.app/*). The realm
+# file uses ADMIN_REDIRECT_URI on the first import only, so a new domain is applied here on every start. Unset = untouched.
+admin_urls() {
+  local kc=$1 cfg=$2 cid='' id name list='' u urls
+  [ -n "${ADMIN_REDIRECT_URIS:-}" ] || return 0
+  while IFS=, read -r id name; do [ -z "$cid" ] && cid=$id; done \
+    < <("$kc" get clients -r makon-staff --config "$cfg" -q clientId=makon-admin --fields id --format csv --noquotes 2>/dev/null)
+  IFS=, read -ra urls <<< "$ADMIN_REDIRECT_URIS"
+  for u in "${urls[@]}"; do u=${u// /}; [ -n "$u" ] && list+="${list:+,}\"$u\""; done
+  if [ -n "$cid" ] && "$kc" update "clients/$cid" -r makon-staff --config "$cfg" -s "redirectUris=[$list]" -s 'webOrigins=["+"]' \
+       -s "attributes.\"post.logout.redirect.uris\"=${ADMIN_REDIRECT_URIS//,/##}"; then
+    echo "admin panel addresses: $ADMIN_REDIRECT_URIS"
+  else
+    echo "admin panel addresses not applied (client makon-admin not found?)"
   fi
 }
 [ "${KC_HARDEN:-on}" = off ] || harden &
