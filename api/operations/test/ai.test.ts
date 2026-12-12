@@ -118,3 +118,29 @@ test('tts: the cache key follows the spoken words, so «15%» and «15 foiz» sh
   assert.equal(a, segKey({ kind: 'say', text: 'o‘n besh foiz arzon', mood: 'calm' }, 'uz', 'v'));
   assert.notEqual(a, segKey({ kind: 'say', text: '15% arzon', mood: 'joy' }, 'uz', 'v'));
 });
+
+test('advisor: an empty answer is asked for once more, keeping user/assistant alternation', async () => {
+  const { answerNow } = await import('../src/ai/advisor.ts');
+  const calls: any[] = [];
+  const ai: any = {
+    api: () => ({ messages: { create: async (req: any) => { calls.push(req); return { content: [{ type: 'text', text: '#12 arzonroq, 450$' }], usage: {} }; } } }),
+    record: async () => {}, onError: () => {},
+  };
+  const afterTools: any[] = [
+    { role: 'user', content: 'Shunga o‘xshash, arzonroqlarini ko‘rsat' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'search_listings', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: '{}' }] },
+  ];
+  assert.equal(await answerNow({ ai }, [], afterTools), '#12 arzonroq, 450$');
+  assert.deepEqual(calls[0].tool_choice, { type: 'none' });
+  const sent = calls[0].messages;
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].content.length, 2); // tool result + nudge in the same user turn
+  assert.equal(afterTools[2].content.length, 1); // the caller's history is not changed
+
+  await answerNow({ ai }, [], [{ role: 'user', content: 'salom' }, { role: 'assistant', content: [{ type: 'text', text: 'x' }] }]);
+  assert.equal(calls[1].messages.at(-1).role, 'user');
+
+  const broken: any = { ...ai, api: () => ({ messages: { create: async () => { throw new Error('down'); } } }) };
+  assert.equal(await answerNow({ ai: broken }, [], afterTools), '');
+});

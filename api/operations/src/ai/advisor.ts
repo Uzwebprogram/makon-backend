@@ -241,6 +241,7 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
 
     const seen = new Map<number, AdvisorCard>();
     let final = '';
+    let stop: string | null = null, rounds = 0, blocks = '';
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const last = round === MAX_ROUNDS - 1;
       const res = await d.ai.api().messages.create({
@@ -250,7 +251,8 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
         ...(last ? { tool_choice: { type: 'none' } } : {}),
       });
       await d.ai.record('advisor', ADVISOR_MODEL, res.usage);
-      messages.push({ role: 'assistant', content: res.content });
+      stop = res.stop_reason; rounds = round + 1; blocks = res.content.map(b => b.type).join(',');
+      if (res.content.length) messages.push({ role: 'assistant', content: res.content });
       if (res.stop_reason === 'refusal') break;
       const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
       if (res.stop_reason !== 'tool_use' || !calls.length) {
@@ -267,6 +269,13 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
       }));
       messages.push({ role: 'user', content: results });
     }
+    // the model sometimes ends a turn with no text (only tool calls or an empty block): ask once more for the answer
+    if (!final && stop !== 'refusal') {
+      final = await answerNow(d, system, messages);
+      log('warn', 'advisor: empty answer', { stop_reason: stop, rounds, blocks, found: seen.size, rescued: Boolean(final) });
+    } else if (!final) {
+      log('warn', 'advisor: refused', { rounds, found: seen.size });
+    }
     if (!final) { await giveBack(d.pool, a.subject); return fail('error', remaining + 1); }
     const text = plain(final);
     const listings = pickListings(text, seen);
@@ -277,6 +286,24 @@ export async function ask(d: Deps, a: AdvisorAsk): Promise<AdvisorReply> {
     d.ai.onError('advisor', err);
     await giveBack(d.pool, a.subject);
     return fail(d.ai.available() ? 'error' : 'off', remaining + 1);
+  }
+}
+
+/** One more call without tools, asking for the answer from what the tools already returned. */
+export async function answerNow(d: Pick<Deps, 'ai'>, system: Anthropic.TextBlockParam[], messages: Anthropic.MessageParam[]): Promise<string> {
+  const nudge: Anthropic.TextBlockParam = { type: 'text', text: '(Answer the client now in plain text, using only what the tools returned above.)' };
+  const msgs = [...messages];
+  const last = msgs[msgs.length - 1];
+  // keep user/assistant alternation: add the nudge to a trailing user turn (tool results) or start a new one
+  if (last?.role === 'user') msgs[msgs.length - 1] = { role: 'user', content: [...(typeof last.content === 'string' ? [{ type: 'text' as const, text: last.content }] : last.content), nudge] };
+  else msgs.push({ role: 'user', content: [nudge] });
+  try {
+    const res = await d.ai.api().messages.create({ model: ADVISOR_MODEL, max_tokens: 2048, system, tools: TOOLS, tool_choice: { type: 'none' }, messages: msgs, output_config: { effort: 'low' } });
+    await d.ai.record('advisor', ADVISOR_MODEL, res.usage);
+    return res.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map(b => b.text).join('\n').trim();
+  } catch (err) {
+    d.ai.onError('advisor', err);
+    return '';
   }
 }
 
