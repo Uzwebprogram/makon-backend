@@ -27,7 +27,7 @@ const VOICES: Record<Lang, string> = {
  * (Dmitry, Svetlana, Dariya) neural voices have no styles in Azure: their emotion comes from pitch, rate and volume only.
  */
 const STYLED = new Set(['en-US-DavisNeural', 'en-US-GuyNeural', 'en-US-JasonNeural', 'en-US-TonyNeural', 'en-US-JennyNeural', 'en-US-AriaNeural', 'en-US-SaraNeural', 'en-US-NancyNeural']);
-const STYLE: Record<Mood, { style: string; degree: string }> = { joy: { style: 'cheerful', degree: '1.3' }, ask: { style: 'friendly', degree: '1.2' }, calm: { style: 'friendly', degree: '1' } };
+const STYLE: Record<Mood, { style: string; degree: string }> = { joy: { style: 'cheerful', degree: '1.3' }, warm: { style: 'friendly', degree: '1.4' }, ask: { style: 'friendly', degree: '1.2' }, calm: { style: 'friendly', degree: '1' } };
 export const styled = (voice: string) => STYLED.has(voice);
 const LOCALE: Record<Lang, string> = { uz: 'uz-UZ', ru: 'ru-RU', en: 'en-US' };
 const FORMAT = 'audio-24khz-48kbitrate-mono-mp3';
@@ -46,7 +46,8 @@ const pct = (v: string) => Number(v.replace('%', '')) || 0;
 const sign = (n: number) => `${n >= 0 ? '+' : ''}${n}%`;
 const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
-export type Mood = 'joy' | 'ask' | 'calm';
+export type Mood = 'joy' | 'warm' | 'ask' | 'calm';
+const TAG = /^\[(joy|warm|ask|calm)\]\s*/;
 /**
  * The robot's "emotions": each sentence gets its own tone. An exclamation («Salom!», «Mana bu sizga to‘g‘ri keladi!»)
  * is brighter and a little quicker, a question warmly lifted, the explanations calm and friendly; short pauses go
@@ -54,11 +55,18 @@ export type Mood = 'joy' | 'ask' | 'calm';
  * A sentence ends at . ! ? … followed by a space, so «1.5», «21.12.2026» and «m.» inside a phrase do not cut it.
  */
 export function moods(text: string): { s: string; mood: Mood }[] {
-  const parts = text.split(/(?<=[.!?…])\s+/).map(x => x.trim()).filter(Boolean);
+  // the advisor's spoken answers lead each sentence with a mood tag ([joy] [warm] [ask] [calm]); it wins over punctuation
+  const parts = text.split(/(?<=[.!?…])\s+|\s+(?=\[(?:joy|warm|ask|calm)\])/).map(x => x.trim()).filter(Boolean);
   if (!parts.length) parts.push(text);
-  return parts.map(s => ({ s, mood: /!\s*$/.test(s) ? 'joy' : /\?\s*$/.test(s) ? 'ask' : 'calm' }));
+  return parts.map(p => {
+    const tag = p.match(TAG)?.[1] as Mood | undefined;
+    const s = p.replace(TAG, '').trim();
+    return { s, mood: tag ?? (/!\s*$/.test(s) ? 'joy' : /\?\s*$/.test(s) ? 'ask' : 'calm') };
+  }).filter(x => x.s);
 }
-const TONE = { joy: { p: 6, r: 5, v: 'loud' }, ask: { p: 4, r: 1, v: 'medium' }, calm: { p: 0, r: -2, v: 'medium' } } as const;
+/** Text the advisor wrote for speech (mood tags): unique to one answer, so it is cut by sentence only (fewer Azure calls). */
+export const tagged = (text: string) => /\[(?:joy|warm|ask|calm)\]/.test(text);
+const TONE = { joy: { p: 6, r: 5, v: 'loud' }, warm: { p: 3, r: -1, v: 'medium' }, ask: { p: 4, r: 1, v: 'medium' }, calm: { p: 0, r: -2, v: 'medium' } } as const;
 
 /** A piece of speech: a phrase (cached on its own) or a pause between phrases. */
 export type Seg = { kind: 'say'; text: string; mood: Mood } | { kind: 'pause'; ms: number };
@@ -72,9 +80,10 @@ const PAUSE_SENTENCE = 260, PAUSE_COMMA = 120;
  */
 export function segments(text: string): Seg[] {
   const out: Seg[] = [];
+  const whole = tagged(text);
   for (const { s, mood } of moods(text)) {
-    const end = mood === 'joy' ? '!' : mood === 'ask' ? '?' : '';
-    const bits = s.split(/\s*[,:;]\s+|\s+[—–]\s+/).map(b => b.replace(/[.!?…,:;]+$/g, '').trim()).filter(Boolean);
+    const end = /!\s*$/.test(s) ? '!' : /\?\s*$/.test(s) ? '?' : mood === 'joy' ? '!' : mood === 'ask' ? '?' : '';
+    const bits = (whole ? [s] : s.split(/\s*[,:;]\s+|\s+[—–]\s+/)).map(b => b.replace(/[.!?…,:;]+$/g, '').trim()).filter(Boolean);
     bits.forEach((b, i) => {
       if (out.length) out.push({ kind: 'pause', ms: i === 0 ? PAUSE_SENTENCE : PAUSE_COMMA });
       out.push({ kind: 'say', text: i === bits.length - 1 ? b + end : b, mood });
