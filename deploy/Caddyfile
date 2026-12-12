@@ -1,0 +1,27 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy backend:8080
+}
+
+{$AUTH_DOMAIN} {
+	reverse_proxy keycloak:8080
+}
+
+# Frontends served from the VPS (phase 2). Until then they stay on Vercel; these sites answer 404.
+{$ADMIN_DOMAIN} {
+	encode zstd gzip
+	root * /srv/www/admin
+	try_files {path} /index.html
+	file_server
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+	root * /srv/www/app
+	try_files {path} /index.html
+	file_server
+}

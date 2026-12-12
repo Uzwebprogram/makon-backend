@@ -1,0 +1,49 @@
+# Production on one VPS (netcup VPS 1000 ARM, Ubuntu 24.04). Same images as on Railway:
+# the all-in-one backend (Postgres + all services + parsers) and Keycloak with its H2 store, behind Caddy (HTTPS).
+#   cd /opt/makon/makon-backend/deploy && cp .env.example .env && nano .env && docker compose up -d --build
+name: makon
+services:
+  backend:
+    build: { context: .., dockerfile: Dockerfile }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "8080"
+      DATA_DIR: /data
+      RAILWAY_PUBLIC_DOMAIN: ${API_DOMAIN:?}          # start.sh builds the bot webhook URL from it
+      KEYCLOAK_URL: http://keycloak:8080               # JWKS over the internal network
+      KEYCLOAK_ISSUER_BASE: https://${AUTH_DOMAIN:?}   # issuer in staff tokens = public address
+      TRUST_PROXY_HOPS: "2"                            # Cloudflare -> Caddy -> gateway
+    volumes: [ "/srv/makon/data:/data" ]
+    mem_limit: 4g
+    logging: { driver: json-file, options: { max-size: 50m, max-file: "3" } }
+
+  keycloak:
+    build: { context: ../infra/keycloak, dockerfile: Dockerfile.railway }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      RAILWAY_PUBLIC_DOMAIN: ${AUTH_DOMAIN:?}
+      PORT: "8080"
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m -XX:ReservedCodeCacheSize=64m"
+    volumes: [ "/srv/makon/keycloak:/opt/keycloak/data/h2" ]
+    mem_limit: 900m
+    logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: .env
+    ports: [ "80:80", "443:443" ]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/makon/www:/srv/www:ro       # built frontends: admin/, app/ (optional, see README)
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [ backend, keycloak ]
+    mem_limit: 256m
+    logging: { driver: json-file, options: { max-size: 20m, max-file: "3" } }
+
+volumes:
+  caddy-data:
+  caddy-config:
